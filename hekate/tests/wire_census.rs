@@ -197,7 +197,8 @@ fn outer(proof: &OuterProof<F>, census: &mut Census) {
         claims_root: _,
         products,
         aux_root: _,
-        interleaved,
+        data_interleaved,
+        mask_interleaved,
         linear,
         quadratic,
         pad_opening,
@@ -224,7 +225,8 @@ fn outer(proof: &OuterProof<F>, census: &mut Census) {
         census.level_claim += 1;
     }
 
-    census.outer += interleaved.len() + linear.len() + quadratic.len();
+    census.outer +=
+        data_interleaved.len() + mask_interleaved.len() + linear.len() + quadratic.len();
     census.outer += opening(pad_opening) + opening(claims_opening) + opening(aux_opening);
 }
 
