@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use hekate_core::config::Config;
 use hekate_core::errors;
 use hekate_core::ligero::{
-    Opening, ProductMask, verify_interleaved, verify_linear, verify_opening, verify_quadratic,
+    Opening, verify_interleaved, verify_linear, verify_opening, verify_quadratic,
     weights_at_columns,
 };
 use hekate_core::proofs::{InnerProof, OuterOpening};
@@ -95,11 +95,19 @@ where
 
     let to_flat = |v: &[F]| -> Vec<Flat<F>> { v.iter().map(|x| x.to_hardware()).collect() };
 
-    let r_int: Vec<F> = (0..layout.total_rows() - 1)
-        .map(|_| transcript.challenge_field::<F>(b"outer_r"))
+    let r_data: Vec<F> = (0..layout.data_blind())
+        .map(|_| transcript.challenge_field::<F>(b"outer_r_data"))
         .collect::<Result<_, _>>()?;
 
-    transcript.append_field_list(b"outer_w", &outer.interleaved);
+    transcript.append_field_list(b"outer_w_data", &outer.data_interleaved);
+
+    let masks = layout.masks();
+
+    let r_mask: Vec<F> = (0..masks.len())
+        .map(|_| transcript.challenge_field::<F>(b"outer_r_mask"))
+        .collect::<Result<_, _>>()?;
+
+    transcript.append_field_list(b"outer_w_mask", &outer.mask_interleaved);
 
     let rows = statement_rows(records, eval, &statement)?;
     let lin_vars = linear_tensor_vars(rows);
@@ -159,15 +167,25 @@ where
         let aux_opening = Opening::from_wire(&outer.aux_opening, aux_rows)?;
 
         let stacked = Opening::stack(&[&pad_opening, &claims_opening, &aux_opening])?;
-        let vanisher = encoder.vanisher_at(&columns)?;
+        let data_rows: Vec<usize> = (0..layout.data_blind()).collect();
 
         let interleaved = || {
             let holds = trace_span!("interleaved").in_scope(|| {
                 verify_interleaved(
                     encoder,
-                    &to_flat(&outer.interleaved),
-                    &to_flat(&r_int),
-                    layout.interleaved_mask(),
+                    &to_flat(&outer.data_interleaved),
+                    geom.code_len,
+                    &to_flat(&r_data),
+                    &data_rows,
+                    layout.data_blind(),
+                    &stacked,
+                ) && verify_interleaved(
+                    encoder,
+                    &to_flat(&outer.mask_interleaved),
+                    2 * geom.code_len,
+                    &to_flat(&r_mask),
+                    &masks,
+                    layout.mask_blind(),
                     &stacked,
                 )
             });
@@ -185,19 +203,13 @@ where
             let encoded = trace_span!("encode_weights", rows = batch.rows.len())
                 .in_scope(|| weights_at_columns(encoder, &batch.weights, &columns))?;
 
-            let mask = ProductMask {
-                low: layout.linear_mask(),
-                high: layout.linear_mask_hi(),
-                vanisher: &vanisher,
-            };
-
             let holds = trace_span!("linear").in_scope(|| {
                 verify_linear(
                     encoder,
                     &to_flat(&outer.linear),
                     &encoded,
                     &batch.rows,
-                    &mask,
+                    layout.linear_mask(),
                     batch.target,
                     &stacked,
                 )
@@ -207,19 +219,13 @@ where
         };
 
         let quadratic = || {
-            let mask = ProductMask {
-                low: layout.quadratic_mask(),
-                high: layout.quadratic_mask_hi(),
-                vanisher: &vanisher,
-            };
-
             let holds = trace_span!("quadratic").in_scope(|| {
                 verify_quadratic(
                     encoder,
                     &to_flat(&outer.quadratic),
                     &triples,
                     &to_flat(&r_quad),
-                    &mask,
+                    layout.quadratic_mask(),
                     layout.message_len,
                     &stacked,
                 )
