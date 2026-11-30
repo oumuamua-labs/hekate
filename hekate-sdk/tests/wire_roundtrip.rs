@@ -1780,7 +1780,8 @@ fn proof_outer_segment_round_trips() {
         claims_root: vec![6u8; 32],
         products: vec![level(4_000, vec![]), level(5_000, deeper_sums.clone())],
         aux_root: vec![4u8; 32],
-        interleaved: vec![wide(100), wide(101)],
+        data_interleaved: vec![wide(100), wide(101)],
+        mask_interleaved: vec![wide(150), wide(151), wide(152)],
         linear: vec![wide(200)],
         quadratic: vec![wide(300), wide(301), wide(302)],
         pad_opening: opening(1_000),
@@ -1835,8 +1836,12 @@ fn proof_outer_segment_round_trips() {
     }
 
     assert_eq!(
-        bytes_of(&outer.interleaved),
+        bytes_of(&outer.data_interleaved),
         bytes_of(&[wide(100), wide(101)])
+    );
+    assert_eq!(
+        bytes_of(&outer.mask_interleaved),
+        bytes_of(&[wide(150), wide(151), wide(152)])
     );
     assert_eq!(bytes_of(&outer.linear), bytes_of(&[wide(200)]));
     assert_eq!(
