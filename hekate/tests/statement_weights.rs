@@ -5,6 +5,9 @@
 use hekate_aes::{Aes128Chiplet, Aes256Chiplet};
 use hekate_core::config::Config;
 use hekate_core::errors;
+use hekate_core::ligero::LinearChallenges;
+use hekate_crypto::DefaultHasher;
+use hekate_crypto::transcript::Transcript;
 use hekate_gadgets::{IntArithmeticChiplet, ModexpChiplet, RamChiplet, RomChiplet};
 use hekate_keccak::KeccakChiplet;
 use hekate_math::{Block256, Flat, HardwareField, TowerField};
@@ -16,8 +19,8 @@ use hekate_program::fold_pool::FoldPool;
 use hekate_program::linearized::RingGadget;
 use hekate_program::outer::{
     BusColumnRow, ConsistencyInputs, EvalRecord, LevelRecord, LevelSums, OuterLayout,
-    OuterStatement, PRODUCT_SUMCHECK_DEGREE, TableRecord, TableShape, assemble, linear_tensor_vars,
-    linear_weights, linear_weights_of_rows, statement_rows, table_plan,
+    OuterStatement, PRODUCT_SUMCHECK_DEGREE, TableRecord, TableShape, assemble, linear_weights,
+    linear_weights_of_rows, statement_rows, table_plan,
 };
 use hekate_program::permutation::{BusFraction, BusKind, Slot, bus_columns, h_planes, plane_basis};
 use hekate_program::predicate::{LevelEntry, Unknown, level_rounds};
@@ -373,15 +376,14 @@ fn reverse_pass_reproduces_assembled_weights_on_shipped_tables() {
 
         assert_eq!(assembled.affine.len(), rows, "{label}");
 
-        let tensor: Vec<F> = (0..linear_tensor_vars(rows) as u128)
-            .map(|i| mix(i).to_tower())
-            .collect();
+        let mut transcript = Transcript::<DefaultHasher>::new(b"statement-weights");
+        let challenges = LinearChallenges::draw(&mut transcript, rows).unwrap();
 
-        let got = linear_weights(&layout, &statement, &records, &eval, &tensor).unwrap();
-        let want = linear_weights_of_rows(&layout, &assembled, &tensor).unwrap();
+        let got = linear_weights(&layout, &statement, &records, &eval, &challenges).unwrap();
+        let want = linear_weights_of_rows(&layout, &assembled, &challenges).unwrap();
 
-        assert_eq!(got.rows, want.rows, "{label}");
-        assert_eq!(got.weights, want.weights, "{label}");
-        assert_eq!(got.target, want.target, "{label}");
+        assert_eq!(got.rows(), want.rows(), "{label}");
+        assert_eq!(got.weights(), want.weights(), "{label}");
+        assert_eq!(got.target(), want.target(), "{label}");
     }
 }
