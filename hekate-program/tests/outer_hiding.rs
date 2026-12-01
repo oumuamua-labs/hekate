@@ -7,12 +7,13 @@
 
 use hekate_core::config::Config;
 use hekate_core::ligero::{
-    Opening, RowEncoder, column_leaf, verify_interleaved, verify_linear, verify_opening,
-    verify_quadratic, weights_at_columns,
+    DrawnChallenges, LinearBatch, LinearChallenges, Opening, RowEncoder, column_leaf,
+    verify_interleaved, verify_linear, verify_opening, verify_quadratic, weights_at_columns,
 };
 use hekate_core::outer::OuterGeometry;
 use hekate_core::proofs::OuterOpening;
 use hekate_crypto::merkle::MerkleTree;
+use hekate_crypto::transcript::Transcript;
 use hekate_crypto::{DefaultHasher, Digest, Hasher};
 use hekate_math::{Block128, Block256, Flat, HardwareField, TowerField};
 use hekate_program::outer::{
@@ -38,14 +39,15 @@ struct Outer {
 /// reads the outer segment, coins included.
 struct Coins {
     columns: Vec<usize>,
-    data: Vec<Flat<K>>,
-    masks: Vec<Flat<K>>,
+    data: DrawnChallenges<K>,
+    masks: DrawnChallenges<K>,
+    linear: LinearChallenges<K>,
     messages: Vec<Vec<Flat<K>>>,
-    weights: Vec<Vec<Flat<K>>>,
+    weights: Vec<(usize, Vec<Flat<K>>)>,
     rows_used: Vec<usize>,
     target: Flat<K>,
     triples: Vec<[usize; 3]>,
-    quadratic: Vec<Flat<K>>,
+    quadratic: DrawnChallenges<K>,
 }
 
 struct View {
@@ -224,27 +226,56 @@ fn coins(outer: &Outer, state: &mut u128) -> Coins {
         .map(|_| (0..geom.message_len).map(|_| rnd(state)).collect())
         .collect();
 
-    let weights: Vec<Vec<Flat<K>>> = messages.iter().map(|m| codeword(outer, m)).collect();
+    let mut transcript = Transcript::<H>::new(b"outer-hiding");
+    let linear = LinearChallenges::draw(&mut transcript, 1).unwrap();
 
     let triples = layout.hadamard_triples();
-    let data: Vec<Flat<K>> = (0..layout.data_blind()).map(|_| rnd(state)).collect();
-    let masks: Vec<Flat<K>> = layout.masks().iter().map(|_| rnd(state)).collect();
+    let data =
+        DrawnChallenges::draw(&mut transcript, b"outer_r_data", layout.data_blind()).unwrap();
+    let masks =
+        DrawnChallenges::draw(&mut transcript, b"outer_r_mask", layout.masks().len()).unwrap();
     let target = rnd(state);
-    let quadratic: Vec<Flat<K>> = triples.iter().map(|_| rnd(state)).collect();
+    let quadratic = DrawnChallenges::draw(&mut transcript, b"outer_r_quad", triples.len()).unwrap();
 
-    assert!(data.iter().chain(&quadratic).any(|v| *v != zero()));
+    assert!(
+        data.values()
+            .iter()
+            .chain(quadratic.values())
+            .any(|v| *v != zero())
+    );
 
-    Coins {
+    let mut coins = Coins {
         columns,
         data,
         masks,
+        linear,
         messages,
-        weights,
+        weights: Vec::new(),
         rows_used,
         target,
         triples,
         quadratic,
+    };
+
+    let batch = linear_batch(outer, &coins);
+
+    coins.weights = batch
+        .rows()
+        .iter()
+        .zip(batch.weights())
+        .map(|(&r, m)| (r, codeword(outer, &m)))
+        .collect();
+
+    coins
+}
+
+fn linear_batch(outer: &Outer, coins: &Coins) -> LinearBatch<K> {
+    let mut weights = vec![Vec::new(); outer.layout.total_rows()];
+    for (message, &r) in coins.messages.iter().zip(&coins.rows_used) {
+        weights[r] = message.clone();
     }
+
+    LinearBatch::new(&coins.linear, weights, coins.target)
 }
 
 fn codeword(outer: &Outer, message: &[Flat<K>]) -> Vec<Flat<K>> {
@@ -338,7 +369,7 @@ fn simulate(outer: &Outer, coins: &Coins, state: &mut u128) -> View {
     let total = layout.total_rows();
     let data_interleaved = uniform_codeword(outer, state);
     let mask_interleaved = uniform_product(outer, state);
-    let linear = response_with_sum(outer, coins.target, state);
+    let linear = response_with_sum(outer, linear_batch(outer, coins).target(), state);
     let quadratic = response_vanishing(outer, state);
 
     let mut opened: Vec<Vec<Flat<K>>> = coins
@@ -352,27 +383,27 @@ fn simulate(outer: &Outer, coins: &Coins, state: &mut u128) -> View {
 
         let mut acc = quadratic[c];
         for (t, [x, y, z]) in coins.triples.iter().enumerate() {
-            acc += coins.quadratic[t] * (values[*x] * values[*y] + values[*z]);
+            acc += coins.quadratic.values()[t] * (values[*x] * values[*y] + values[*z]);
         }
 
         values[layout.quadratic_mask()] = acc;
 
         let mut acc = linear[c];
-        for (w, &r) in coins.weights.iter().zip(&coins.rows_used) {
-            acc += w[c] * values[r];
+        for (r, w) in &coins.weights {
+            acc += w[c] * values[*r];
         }
 
         values[layout.linear_mask()] = acc;
 
         let mut acc = mask_interleaved[c];
-        for (w, r) in coins.masks.iter().zip(layout.masks()) {
+        for (w, r) in coins.masks.values().iter().zip(layout.masks()) {
             acc += *w * values[r];
         }
 
         values[layout.mask_blind()] = acc;
 
         let mut acc = data_interleaved[c];
-        for (r, w) in coins.data.iter().enumerate() {
+        for (r, w) in coins.data.values().iter().enumerate() {
             acc += *w * values[r];
         }
 
@@ -421,7 +452,8 @@ fn accepts(outer: &Outer, coins: &Coins, view: &View) -> bool {
     let aux = Opening::from_wire(&view.aux, aux_rows).unwrap();
     let stacked = Opening::stack(&[&pad, &claims, &aux]).unwrap();
 
-    let opened_weights = weights_at_columns(encoder, &coins.messages, &coins.columns).unwrap();
+    let opened_weights =
+        weights_at_columns(encoder, linear_batch(outer, coins), &coins.columns).unwrap();
     let data_rows: Vec<usize> = (0..layout.data_blind()).collect();
 
     verify_interleaved(
@@ -444,9 +476,7 @@ fn accepts(outer: &Outer, coins: &Coins, view: &View) -> bool {
         encoder,
         &view.linear,
         &opened_weights,
-        &coins.rows_used,
         layout.linear_mask(),
-        coins.target,
         &stacked,
     ) && verify_quadratic(
         encoder,
@@ -510,7 +540,7 @@ fn honest_view(outer: &Outer, coins: &Coins, rows: &[Vec<Flat<K>>]) -> View {
     let data_interleaved: Vec<Flat<K>> = (0..geom.domain_len)
         .map(|c| {
             let mut acc = rows[layout.data_blind()][c];
-            for (r, w) in coins.data.iter().enumerate() {
+            for (r, w) in coins.data.values().iter().enumerate() {
                 acc += *w * rows[r][c];
             }
 
@@ -521,7 +551,7 @@ fn honest_view(outer: &Outer, coins: &Coins, rows: &[Vec<Flat<K>>]) -> View {
     let mask_interleaved: Vec<Flat<K>> = (0..geom.domain_len)
         .map(|c| {
             let mut acc = rows[layout.mask_blind()][c];
-            for (w, r) in coins.masks.iter().zip(layout.masks()) {
+            for (w, r) in coins.masks.values().iter().zip(layout.masks()) {
                 acc += *w * rows[r][c];
             }
 
@@ -532,8 +562,8 @@ fn honest_view(outer: &Outer, coins: &Coins, rows: &[Vec<Flat<K>>]) -> View {
     let linear: Vec<Flat<K>> = (0..geom.domain_len)
         .map(|c| {
             let mut acc = rows[layout.linear_mask()][c];
-            for (w, &r) in coins.weights.iter().zip(&coins.rows_used) {
-                acc += w[c] * rows[r][c];
+            for (r, w) in &coins.weights {
+                acc += w[c] * rows[*r][c];
             }
 
             acc
@@ -544,7 +574,7 @@ fn honest_view(outer: &Outer, coins: &Coins, rows: &[Vec<Flat<K>>]) -> View {
         .map(|c| {
             let mut acc = rows[layout.quadratic_mask()][c];
             for (t, [x, y, z]) in coins.triples.iter().enumerate() {
-                acc += coins.quadratic[t] * (rows[*x][c] * rows[*y][c] + rows[*z][c]);
+                acc += coins.quadratic.values()[t] * (rows[*x][c] * rows[*y][c] + rows[*z][c]);
             }
 
             acc
