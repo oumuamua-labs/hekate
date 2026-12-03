@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use hekate_core::errors::Error;
 use hekate_core::trace::ColumnType;
 use hekate_crypto::{DefaultHasher, Hasher};
 use hekate_math::{Block128, TowerField};
@@ -135,8 +136,11 @@ impl Air<F> for TestProgram {
     }
 
     fn num_columns(&self) -> usize {
-        self.num_columns_override
-            .unwrap_or(self.column_layout.len())
+        match (self.num_columns_override, &self.expander) {
+            (Some(n), _) => n,
+            (None, Some(e)) => e.num_virtual_columns(),
+            (None, None) => self.column_layout.len(),
+        }
     }
 
     fn boundary_constraints(&self) -> Vec<BoundaryConstraint<F>> {
@@ -356,13 +360,17 @@ fn mutate_main_fixed_column_shape_changes_hash() {
 }
 
 #[test]
-fn mutate_main_num_columns_changes_hash() {
+fn mutate_main_num_columns_refused() {
     let mut p = TestProgram::baseline();
-    let h1 = id(&p);
-
     p.num_columns_override = Some(99);
 
-    assert_ne!(h1, id(&p));
+    assert_eq!(
+        program_id::<F, _>(&p).err(),
+        Some(Error::Protocol {
+            protocol: "chiplet",
+            message: "num_columns does not match the virtual column layout",
+        })
+    );
 }
 
 #[test]
