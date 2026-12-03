@@ -3,11 +3,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use hekate_core::trace::ColumnType;
+use hekate_crypto::{DefaultHasher, Hasher};
 use hekate_math::{Block128, TowerField};
 use hekate_program::chiplet::ChipletDef;
 use hekate_program::constraint::builder::ConstraintSystem;
 use hekate_program::constraint::{BoundaryConstraint, BoundaryTarget, ConstraintAst};
-use hekate_program::digest::{ProgramId, program_id};
+use hekate_program::digest::{ProgramId, program_id, program_preimage};
 use hekate_program::expander::VirtualExpander;
 use hekate_program::permutation::{BusKind, ChallengeLabel, PermutationCheckSpec, Source};
 use hekate_program::{Air, FixedColumn, FixedShape, InlineKernelHint, Program};
@@ -599,4 +600,44 @@ fn mutate_inline_kernel_hint_column_offset_changes_hash() {
     p.inline_kernel_hints[0].column_offset = 23;
 
     assert_ne!(h1, id(&p));
+}
+
+#[test]
+fn preimage_hashes_to_program_id() {
+    let mut rich = TestProgram::baseline();
+
+    rich.inline_chiplets.push(TestChiplet::baseline());
+    rich.inline_kernel_hints.push(InlineKernelHint {
+        chiplet_idx: 0,
+        root_offset: 1,
+        column_offset: 2,
+    });
+
+    rich.chiplets[0].column_layout = vec![ColumnType::B64];
+    rich.chiplets[0].expander = Some(
+        VirtualExpander::new()
+            .expand_bits(1, ColumnType::B64)
+            .build()
+            .expect("expander build"),
+    );
+
+    let mut wide = TestProgram::baseline();
+
+    // 2^13 values of 16 bytes span two 64 KiB chunks
+    wide.fixed_columns = vec![FixedColumn::dense(0, vec![F::ONE; 1 << 13])];
+
+    for program in [TestProgram::baseline(), rich, wide] {
+        let preimage = program_preimage::<F, _>(&program).expect("program_preimage");
+
+        let mut hasher = DefaultHasher::new();
+        hasher.update(&preimage);
+
+        assert_eq!(hasher.finalize(), id(&program));
+    }
+}
+
+#[test]
+fn preimage_opens_with_version_tag() {
+    let preimage = program_preimage::<F, _>(&TestProgram::baseline()).expect("program_preimage");
+    assert!(preimage.starts_with(b"hekate-program-id-v2"));
 }
