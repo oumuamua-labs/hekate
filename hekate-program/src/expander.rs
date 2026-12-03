@@ -400,6 +400,13 @@ impl VirtualExpander {
         &self.virtual_layout
     }
 
+    /// Refuses entries that leave columns uncovered, run
+    /// past the layout or store another type; uncovered
+    /// columns enter no master fold, and nothing binds their cells.
+    pub(crate) fn check_layout(&self, layout: &[ColumnType]) -> Result<(), Error> {
+        unit_ops(layout, Some(&self.expansion_entries())).map(|_| ())
+    }
+
     /// Verifier-side:
     /// parse committed physical row bytes
     /// into virtual field elements.

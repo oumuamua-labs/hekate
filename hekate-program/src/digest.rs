@@ -93,11 +93,11 @@ impl<S: Sink> Absorb<S> {
 /// Deterministic structural ID. Witness-independent,
 /// num_rows-independent. Same program shape -> same ID.
 pub fn program_id<F: TowerField, P: Program<F>>(program: &P) -> errors::Result<ProgramId> {
-    Ok(program_id_of(
+    program_id_of(
         program,
         &program.chiplet_defs()?,
         &program.inline_chiplets()?,
-    ))
+    )
 }
 
 /// Hex-encoded `program_id` (two lowercase chars per byte, no prefix).
@@ -117,15 +117,16 @@ pub fn program_id_hex<F: TowerField, P: Program<F>>(program: &P) -> errors::Resu
 }
 
 /// Returns `program_id` for a program whose chiplet definitions the caller already built.
+/// Fails where `ChipletDef::from_main_table` does.
 pub fn program_id_of<F: TowerField, P: Program<F>>(
     program: &P,
     chiplet_defs: &[ChipletDef<F>],
     inline_chiplets: &[ChipletDef<F>],
-) -> ProgramId {
+) -> errors::Result<ProgramId> {
     let mut h = Absorb::new();
-    absorb_of(&mut h, program, chiplet_defs, inline_chiplets);
+    absorb_of(&mut h, program, chiplet_defs, inline_chiplets)?;
 
-    h.finalize()
+    Ok(h.finalize())
 }
 
 /// Returns the id of the program these parts describe, the id `program_id` gives for it.
@@ -161,7 +162,7 @@ pub fn program_preimage<F: TowerField, P: Program<F>>(program: &P) -> errors::Re
         program,
         &program.chiplet_defs()?,
         &program.inline_chiplets()?,
-    );
+    )?;
 
     Ok(h.buf)
 }
@@ -171,15 +172,17 @@ fn absorb_of<F: TowerField, P: Program<F>, S: Sink>(
     program: &P,
     chiplet_defs: &[ChipletDef<F>],
     inline_chiplets: &[ChipletDef<F>],
-) {
+) -> errors::Result<()> {
     absorb_program(
         h,
-        &ChipletDef::from_main_table(program),
+        &ChipletDef::from_main_table(program)?,
         program.num_public_inputs(),
         chiplet_defs,
         inline_chiplets,
         &program.inline_chiplet_kernels(),
     );
+
+    Ok(())
 }
 
 fn absorb_program<F: TowerField, S: Sink>(

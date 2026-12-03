@@ -28,10 +28,8 @@ use crate::{Air, FixedColumn, InlineKernelHint, Program, validate_fixed_columns}
 #[derive(Clone)]
 pub struct ChipletDef<F: TowerField> {
     name: String,
-    num_columns: usize,
     constraint_ast: ConstraintAst<F>,
     column_layout: Vec<ColumnType>,
-    virtual_column_layout: Vec<ColumnType>,
     boundary_constraints: Vec<BoundaryConstraint<F>>,
     fixed_columns: Vec<FixedColumn<F>>,
     expander: Option<VirtualExpander>,
@@ -49,62 +47,39 @@ impl<F: TowerField> ChipletDef<F> {
         F: TraceCompatibleField + PackableField + HardwareField + 'static,
         <F as PackableField>::Packed: Copy + Send + Sync,
     {
-        let permutation_checks = p.permutation_checks();
-        for (bus_id, spec) in &permutation_checks {
-            spec.validate_clock_stitching(bus_id)?;
-        }
-
-        let constraint_ast = p.constraint_ast();
-        let boundary_constraints = p.boundary_constraints();
-        let fixed_columns = p.fixed_columns();
-        let inline_chiplets = p.inline_chiplets()?;
-        let inline_kernels = p.inline_chiplet_kernels();
-
-        validate_fixed_selectors(&permutation_checks, &fixed_columns)?;
-        validate_chiplet_boundaries(&boundary_constraints, p.num_columns())?;
-        validate_fixed_columns(&fixed_columns, p.virtual_column_layout(), None)?;
-        validate_ordered_buses(&[RankTable {
-            specs: &permutation_checks,
-            fixed: &fixed_columns,
-            height: TableHeight::Chiplet(None),
-        }])?;
-        validate_expander_coverage(p.virtual_expander(), p.column_layout())?;
-        validate_column_count(p.num_columns(), p.virtual_column_layout().len())?;
-        validate_inline_kernels(
-            &inline_kernels,
-            &inline_chiplets,
-            constraint_ast.roots.len(),
-            p.num_columns(),
-        )?;
-
-        Ok(Self {
+        let def = Self {
             name: p.name(),
-            num_columns: p.num_columns(),
-            constraint_ast,
+            constraint_ast: p.constraint_ast(),
             column_layout: p.column_layout().to_vec(),
-            virtual_column_layout: p.virtual_column_layout().to_vec(),
-            boundary_constraints,
-            fixed_columns,
+            boundary_constraints: p.boundary_constraints(),
+            fixed_columns: p.fixed_columns(),
             expander: p.virtual_expander().cloned(),
-            inline_chiplets,
-            inline_kernels,
-            permutation_checks,
-        })
+            inline_chiplets: p.inline_chiplets()?,
+            inline_kernels: p.inline_chiplet_kernels(),
+            permutation_checks: p.permutation_checks(),
+        };
+
+        def.validate_snapshot(p.virtual_column_layout(), p.num_columns())?;
+
+        Ok(def)
     }
 
-    /// Copies a program's main table into a `ChipletDef`.
-    pub fn from_main_table<P: Program<F>>(program: &P) -> Self {
-        Self::from_parts(
+    /// Copies a program's main table into a `ChipletDef`,
+    /// refusing virtual columns its layout does not give.
+    pub fn from_main_table<P: Program<F>>(program: &P) -> errors::Result<Self> {
+        let def = Self::from_parts(
             program.name(),
-            program.num_columns(),
             program.constraint_ast(),
             program.column_layout().to_vec(),
-            program.virtual_column_layout().to_vec(),
             program.boundary_constraints(),
             program.fixed_columns(),
             program.virtual_expander().cloned(),
             program.permutation_checks(),
-        )
+        );
+
+        validate_virtual_columns(&def, program.virtual_column_layout(), program.num_columns())?;
+
+        Ok(def)
     }
 
     /// Borrowed views of what the `Air` getters clone.
@@ -166,15 +141,14 @@ impl<F: TowerField> ChipletDef<F> {
         }
     }
 
-    /// Reconstruct from deserialized wire data.
-    /// Validates every embedded `PermutationCheckSpec`.
+    /// Reconstruct from deserialized wire data under the checks `from_air` runs.
     #[allow(clippy::too_many_arguments)]
     pub fn from_wire(
         name: String,
         num_columns: usize,
         constraint_ast: ConstraintAst<F>,
         column_layout: Vec<ColumnType>,
-        virtual_column_layout: Vec<ColumnType>,
+        virtual_column_layout: &[ColumnType],
         boundary_constraints: Vec<BoundaryConstraint<F>>,
         fixed_columns: Vec<FixedColumn<F>>,
         expander: Option<VirtualExpander>,
@@ -182,58 +156,30 @@ impl<F: TowerField> ChipletDef<F> {
         inline_chiplets: Vec<ChipletDef<F>>,
         inline_kernels: Vec<InlineKernelHint>,
     ) -> errors::Result<Self> {
-        for (bus_id, spec) in &permutation_checks {
-            spec.validate_clock_stitching(bus_id)?;
-        }
-
-        validate_fixed_selectors(&permutation_checks, &fixed_columns)?;
-        validate_chiplet_boundaries(&boundary_constraints, num_columns)?;
-
-        let virt_layout = match &expander {
-            Some(e) => e.virtual_layout(),
-            None => virtual_column_layout.as_slice(),
-        };
-
-        validate_fixed_columns(&fixed_columns, virt_layout, None)?;
-        validate_ordered_buses(&[RankTable {
-            specs: &permutation_checks,
-            fixed: &fixed_columns,
-            height: TableHeight::Chiplet(None),
-        }])?;
-        validate_column_count(num_columns, virt_layout.len())?;
-        validate_inline_kernels(
-            &inline_kernels,
-            &inline_chiplets,
-            constraint_ast.roots.len(),
-            num_columns,
-        )?;
-
-        Ok(Self {
+        let def = Self {
             inline_chiplets,
             inline_kernels,
             ..Self::from_parts(
                 name,
-                num_columns,
                 constraint_ast,
                 column_layout,
-                virtual_column_layout,
                 boundary_constraints,
                 fixed_columns,
                 expander,
                 permutation_checks,
             )
-        })
+        };
+
+        def.validate_snapshot(virtual_column_layout, num_columns)?;
+
+        Ok(def)
     }
 
-    /// Main-table construction path; callers own
-    /// validation (chiplet boundary rules do not apply).
-    #[allow(clippy::too_many_arguments)]
+    /// Builds the def unchecked; callers run the checks their table needs.
     pub(crate) fn from_parts(
         name: String,
-        num_columns: usize,
         constraint_ast: ConstraintAst<F>,
         column_layout: Vec<ColumnType>,
-        virtual_column_layout: Vec<ColumnType>,
         boundary_constraints: Vec<BoundaryConstraint<F>>,
         fixed_columns: Vec<FixedColumn<F>>,
         expander: Option<VirtualExpander>,
@@ -241,10 +187,8 @@ impl<F: TowerField> ChipletDef<F> {
     ) -> Self {
         Self {
             name,
-            num_columns,
             constraint_ast,
             column_layout,
-            virtual_column_layout,
             boundary_constraints,
             fixed_columns,
             expander,
@@ -253,15 +197,39 @@ impl<F: TowerField> ChipletDef<F> {
             permutation_checks,
         }
     }
+
+    fn validate_snapshot(&self, stated: &[ColumnType], num_columns: usize) -> errors::Result<()> {
+        if let Some(e) = &self.expander {
+            e.check_layout(&self.column_layout)?;
+        }
+
+        validate_virtual_columns(self, stated, num_columns)?;
+
+        for (bus_id, spec) in &self.permutation_checks {
+            spec.validate_clock_stitching(bus_id)?;
+        }
+
+        validate_fixed_selectors(&self.permutation_checks, &self.fixed_columns)?;
+        validate_chiplet_boundaries(&self.boundary_constraints, self.num_columns())?;
+        validate_fixed_columns(&self.fixed_columns, self.virtual_column_layout(), None)?;
+        validate_ordered_buses(&[RankTable {
+            specs: &self.permutation_checks,
+            fixed: &self.fixed_columns,
+            height: TableHeight::Chiplet(None),
+        }])?;
+
+        validate_inline_kernels(
+            &self.inline_kernels,
+            &self.inline_chiplets,
+            self.constraint_ast.roots.len(),
+            self.num_columns(),
+        )
+    }
 }
 
 impl<F: TowerField> Air<F> for ChipletDef<F> {
     fn name(&self) -> String {
         self.name.clone()
-    }
-
-    fn num_columns(&self) -> usize {
-        self.num_columns
     }
 
     fn boundary_constraints(&self) -> Vec<BoundaryConstraint<F>> {
@@ -270,13 +238,6 @@ impl<F: TowerField> Air<F> for ChipletDef<F> {
 
     fn column_layout(&self) -> &[ColumnType] {
         &self.column_layout
-    }
-
-    fn virtual_column_layout(&self) -> &[ColumnType] {
-        match &self.expander {
-            Some(e) => e.virtual_layout(),
-            None => &self.virtual_column_layout,
-        }
     }
 
     fn permutation_checks(&self) -> Vec<(String, PermutationCheckSpec)> {
@@ -354,29 +315,19 @@ fn validate_chiplet_boundaries<F>(
     Ok(())
 }
 
-/// Physical columns outside every expansion entry enter
-/// no master fold; nothing binds their committed cells.
-fn validate_expander_coverage(
-    expander: Option<&VirtualExpander>,
-    layout: &[ColumnType],
+fn validate_virtual_columns<F: TowerField>(
+    def: &ChipletDef<F>,
+    stated: &[ColumnType],
+    num_columns: usize,
 ) -> errors::Result<()> {
-    let covered = match expander {
-        Some(e) => e.num_physical_columns(),
-        None => layout.len(),
-    };
-
-    if covered != layout.len() {
+    if stated != def.virtual_column_layout() {
         return Err(errors::Error::Protocol {
             protocol: "chiplet",
-            message: "virtual_expander does not tile column_layout",
+            message: "virtual_column_layout does not match column_layout and virtual_expander",
         });
     }
 
-    Ok(())
-}
-
-fn validate_column_count(num_columns: usize, virtual_columns: usize) -> errors::Result<()> {
-    if num_columns != virtual_columns {
+    if num_columns != def.num_columns() {
         return Err(errors::Error::Protocol {
             protocol: "chiplet",
             message: "num_columns does not match the virtual column layout",
@@ -395,7 +346,7 @@ fn validate_inline_kernels<F: TowerField>(
     for hint in hints {
         let inside = chiplets.get(hint.chiplet_idx).is_some_and(|cd| {
             let roots_end = hint.root_offset.checked_add(cd.constraint_ast.roots.len());
-            let columns_end = hint.column_offset.checked_add(cd.num_columns);
+            let columns_end = hint.column_offset.checked_add(cd.num_columns());
 
             roots_end.is_some_and(|end| end <= num_roots)
                 && columns_end.is_some_and(|end| end <= num_columns)
@@ -425,6 +376,8 @@ mod tests {
     use alloc::vec;
     use hekate_core::trace::ColumnType;
     use hekate_math::Block128;
+
+    const STATED_LAYOUT: &[ColumnType] = &[ColumnType::B32, ColumnType::B128];
 
     type F = Block128;
 
@@ -567,6 +520,32 @@ mod tests {
             self.hints.clone()
         }
     }
+
+    #[derive(Clone)]
+    struct StatedAir {
+        virtual_layout: &'static [ColumnType],
+        num_columns: usize,
+    }
+
+    impl Air<F> for StatedAir {
+        fn num_columns(&self) -> usize {
+            self.num_columns
+        }
+
+        fn column_layout(&self) -> &[ColumnType] {
+            STATED_LAYOUT
+        }
+
+        fn virtual_column_layout(&self) -> &[ColumnType] {
+            self.virtual_layout
+        }
+
+        fn constraint_ast(&self) -> ConstraintAst<F> {
+            ConstraintSystem::<F>::new().build()
+        }
+    }
+
+    impl Program<F> for StatedAir {}
 
     fn key_only() -> Vec<(Source, ChallengeLabel)> {
         vec![(Source::Column(0), b"k_a")]
@@ -790,7 +769,7 @@ mod tests {
                 2,
                 bare.constraint_ast(),
                 bare.column_layout().to_vec(),
-                bare.column_layout().to_vec(),
+                bare.column_layout(),
                 Vec::new(),
                 Vec::new(),
                 None,
@@ -824,7 +803,7 @@ mod tests {
             2,
             air.constraint_ast(),
             air.column_layout().to_vec(),
-            air.column_layout().to_vec(),
+            air.column_layout(),
             Vec::new(),
             air.fixed_columns(),
             None,
@@ -832,5 +811,101 @@ mod tests {
             Vec::new(),
             Vec::new(),
         ));
+    }
+
+    #[test]
+    fn def_rejects_stated_virtual_columns() {
+        const NARROWED: &[ColumnType] = &[ColumnType::B32, ColumnType::B64];
+
+        const LIST_REFUSED: errors::Error = errors::Error::Protocol {
+            protocol: "chiplet",
+            message: "virtual_column_layout does not match column_layout and virtual_expander",
+        };
+
+        const COUNT_REFUSED: errors::Error = errors::Error::Protocol {
+            protocol: "chiplet",
+            message: "num_columns does not match the virtual column layout",
+        };
+
+        type Build<'a> = &'a dyn Fn(&StatedAir) -> errors::Result<ChipletDef<F>>;
+
+        let stated = |virtual_layout, num_columns| StatedAir {
+            virtual_layout,
+            num_columns,
+        };
+
+        let wire = |air: &StatedAir| {
+            ChipletDef::<F>::from_wire(
+                String::from("stated"),
+                air.num_columns,
+                air.constraint_ast(),
+                STATED_LAYOUT.to_vec(),
+                air.virtual_layout,
+                Vec::new(),
+                Vec::new(),
+                None,
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
+        };
+
+        let constructors: [Build<'_>; 3] = [
+            &ChipletDef::<F>::from_main_table::<StatedAir>,
+            &ChipletDef::<F>::from_air::<StatedAir>,
+            &wire,
+        ];
+
+        for build in constructors {
+            assert!(build(&stated(STATED_LAYOUT, STATED_LAYOUT.len())).is_ok());
+            assert_eq!(
+                build(&stated(NARROWED, STATED_LAYOUT.len())).err(),
+                Some(LIST_REFUSED)
+            );
+            assert_eq!(
+                build(&stated(STATED_LAYOUT, STATED_LAYOUT.len() + 1)).err(),
+                Some(COUNT_REFUSED)
+            );
+        }
+    }
+
+    #[test]
+    fn wire_def_rejects_expander_off_layout() {
+        let wire = |layout: &[ColumnType]| {
+            let expander = VirtualExpander::new()
+                .pass_through(1, ColumnType::B32)
+                .build()
+                .expect("expander build");
+
+            ChipletDef::<F>::from_wire(
+                String::from("mounted"),
+                1,
+                ConstraintSystem::<F>::new().build(),
+                layout.to_vec(),
+                &[ColumnType::B32],
+                Vec::new(),
+                Vec::new(),
+                Some(expander),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            )
+        };
+
+        assert!(wire(&[ColumnType::B32]).is_ok());
+        assert_eq!(
+            wire(&[ColumnType::B32, ColumnType::B32]).err(),
+            Some(errors::Error::Protocol {
+                protocol: "ring_switch_plan",
+                message: "expansion entries do not cover the physical column layout",
+            })
+        );
+        assert_eq!(
+            wire(&[ColumnType::B64]).err(),
+            Some(errors::Error::Protocol {
+                protocol: "ring_switch_plan",
+                message: "expansion entry storage differs from the column layout",
+            })
+        );
     }
 }
