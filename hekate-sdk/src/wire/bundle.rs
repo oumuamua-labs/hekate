@@ -190,7 +190,7 @@ pub fn deserialize_bundle<F: TowerField>(bytes: &[u8]) -> Result<DeserializedBun
         .virtual_column_layout()
         .map(|v| trace::deserialize_column_layout(v))
         .transpose()?
-        .unwrap_or_else(|| column_layout.clone());
+        .ok_or(wire_err("missing virtual_column_layout"))?;
 
     let constraint_ast = bundle
         .constraint_ast()
