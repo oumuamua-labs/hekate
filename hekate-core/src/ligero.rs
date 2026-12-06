@@ -9,6 +9,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use hekate_crypto::Hasher;
 use hekate_crypto::merkle::{MerkleTree, Multiproof, Tag};
+use hekate_crypto::transcript::Transcript;
 use hekate_math::fft::vanish_eval;
 use hekate_math::{
     AdditiveFft, BinaryFieldExtras, CantorBasis, FftError, Flat, HardwareField, TowerField,
@@ -388,10 +389,155 @@ impl<F: TowerField> Opening<F> {
     }
 }
 
+/// `outer_r_lin`: the scale `ρ`, then one tensor challenge per
+/// variable of the affine rows, drawn only from a transcript.
+pub struct LinearChallenges<F> {
+    scale: Flat<F>,
+    tensor: Vec<Flat<F>>,
+}
+
+impl<F: TowerField + HardwareField> LinearChallenges<F> {
+    /// Returns the challenge count for `rows` affine rows; the
+    /// scale and the tensor batch them at `(⌈log2 rows⌉ + 1) / |F|`.
+    pub fn count(rows: usize) -> usize {
+        rows.next_power_of_two().ilog2() as usize + 1
+    }
+
+    pub fn draw<H: Hasher>(transcript: &mut Transcript<H>, rows: usize) -> Result<Self> {
+        let scale = transcript
+            .challenge_field::<F>(b"outer_r_lin")?
+            .to_hardware();
+
+        let mut tensor = Vec::with_capacity(Self::count(rows) - 1);
+        for _ in 1..Self::count(rows) {
+            tensor.push(
+                transcript
+                    .challenge_field::<F>(b"outer_r_lin")?
+                    .to_hardware(),
+            );
+        }
+
+        Ok(Self { scale, tensor })
+    }
+
+    /// Expands the tensor into one weight per row, row `i` taking
+    /// the product over the set bits of `i`, unscaled: `ρ` comes
+    /// in [`LinearBatch::new`]. Errs unless the tensor fits `rows`.
+    pub fn tensor(&self, rows: usize) -> Result<Vec<Flat<F>>> {
+        if self.tensor.len() + 1 != Self::count(rows) {
+            return Err(Error::Protocol {
+                protocol: "outer",
+                message: "linear batch takes ceil(log2(affine rows)) + 1 challenges",
+            });
+        }
+
+        let mut weights = vec![Flat::from_raw(F::ZERO); rows];
+        if let Some(first) = weights.first_mut() {
+            *first = Flat::from_raw(F::ONE);
+        }
+
+        for (j, &r) in self.tensor.iter().enumerate() {
+            let half = 1usize << j;
+            for i in half..rows.min(half << 1) {
+                weights[i] = weights[i - half] * r;
+            }
+        }
+
+        Ok(weights)
+    }
+}
+
+/// Weights and target of a linear test, each scaled by `ρ`:
+/// a weight the prover knows before `outer_r_lin` lets
+/// the linear mask's sum absorb a row's error.
+pub struct LinearBatch<F> {
+    weights: Vec<Vec<Flat<F>>>,
+    rows: Vec<usize>,
+    target: Flat<F>,
+    scale: Flat<F>,
+}
+
+impl<F: TowerField + HardwareField> LinearBatch<F> {
+    /// Keeps the rows holding a nonzero weight, `weights[r]` weighing
+    /// row `r`, and carries `ρ` for every read below to apply.
+    pub fn new(
+        challenges: &LinearChallenges<F>,
+        weights: Vec<Vec<Flat<F>>>,
+        target: Flat<F>,
+    ) -> Self {
+        let zero = Flat::from_raw(F::ZERO);
+
+        let (rows, weights) = weights
+            .into_iter()
+            .enumerate()
+            .filter(|(_, row)| row.iter().any(|w| *w != zero))
+            .unzip();
+
+        Self {
+            weights,
+            rows,
+            target,
+            scale: challenges.scale,
+        }
+    }
+
+    /// Returns a copy of each kept row's weights scaled by `ρ`.
+    pub fn weights(&self) -> Vec<Vec<Flat<F>>> {
+        self.weights
+            .iter()
+            .map(|row| row.iter().map(|&w| w * self.scale).collect())
+            .collect()
+    }
+
+    pub fn rows(&self) -> &[usize] {
+        &self.rows
+    }
+
+    pub fn target(&self) -> Flat<F> {
+        self.target * self.scale
+    }
+
+    pub fn into_parts(mut self) -> (Vec<Vec<Flat<F>>>, Vec<usize>) {
+        for w in self.weights.iter_mut().flatten() {
+            *w *= self.scale;
+        }
+
+        (self.weights, self.rows)
+    }
+}
+
+/// One weight per row or triple a test combines, drawn only
+/// from a transcript: a weight the caller picks lets a mask
+/// absorb a broken triple, or two rows cancel an error they share.
+pub struct DrawnChallenges<F> {
+    values: Vec<Flat<F>>,
+}
+
+impl<F: TowerField + HardwareField> DrawnChallenges<F> {
+    pub fn draw<H: Hasher>(
+        transcript: &mut Transcript<H>,
+        label: &'static [u8],
+        count: usize,
+    ) -> Result<Self> {
+        let mut values = Vec::with_capacity(count);
+        for _ in 0..count {
+            values.push(transcript.challenge_field::<F>(label)?.to_hardware());
+        }
+
+        Ok(Self { values })
+    }
+
+    pub fn values(&self) -> &[Flat<F>] {
+        &self.values
+    }
+}
+
 /// Rows are indexed by opening position, not by column.
 pub struct OpenedWeights<F> {
     columns: Vec<usize>,
     rows: Vec<Vec<Flat<F>>>,
+    rows_used: Vec<usize>,
+    target: Flat<F>,
 }
 
 impl<F> OpenedWeights<F> {
@@ -412,12 +558,12 @@ pub fn verify_interleaved<F: BinaryFieldExtras + HardwareField + TowerField>(
     encoder: &RowEncoder<F>,
     coeffs: &[Flat<F>],
     bound: usize,
-    weights: &[Flat<F>],
+    weights: &DrawnChallenges<F>,
     rows: &[usize],
     blind: usize,
     opening: &Opening<F>,
 ) -> bool {
-    if coeffs.len() != bound || weights.len() != rows.len() {
+    if coeffs.len() != bound || weights.values.len() != rows.len() {
         return false;
     }
 
@@ -435,7 +581,7 @@ pub fn verify_interleaved<F: BinaryFieldExtras + HardwareField + TowerField>(
             }
 
             let mut acc = values[blind];
-            for (w, &r) in weights.iter().zip(rows) {
+            for (w, &r) in weights.values.iter().zip(rows) {
                 acc += *w * values[r];
             }
 
@@ -447,15 +593,10 @@ pub fn verify_linear<F: BinaryFieldExtras + HardwareField + TowerField>(
     encoder: &RowEncoder<F>,
     coeffs: &[Flat<F>],
     weights: &OpenedWeights<F>,
-    rows_used: &[usize],
     mask: usize,
-    target: Flat<F>,
     opening: &Opening<F>,
 ) -> bool {
-    if coeffs.len() != 2 * encoder.code_len()
-        || weights.rows.len() != rows_used.len()
-        || !weights.covers(opening)
-    {
+    if coeffs.len() != 2 * encoder.code_len() || !weights.covers(opening) {
         return false;
     }
 
@@ -467,7 +608,7 @@ pub fn verify_linear<F: BinaryFieldExtras + HardwareField + TowerField>(
         .iter()
         .fold(Flat::from_raw(F::ZERO), |a, b| a + *b);
 
-    if sum != target {
+    if sum != weights.target {
         return false;
     }
 
@@ -481,12 +622,12 @@ pub fn verify_linear<F: BinaryFieldExtras + HardwareField + TowerField>(
         .zip(&response)
         .enumerate()
         .all(|(i, ((_, values), &expected))| {
-            if mask >= values.len() || rows_used.iter().any(|&r| r >= values.len()) {
+            if mask >= values.len() || weights.rows_used.iter().any(|&r| r >= values.len()) {
                 return false;
             }
 
             let mut acc = values[mask];
-            for (weight_row, &row) in weights.rows.iter().zip(rows_used) {
+            for (weight_row, &row) in weights.rows.iter().zip(&weights.rows_used) {
                 acc += weight_row[i] * values[row];
             }
 
@@ -498,12 +639,12 @@ pub fn verify_quadratic<F: BinaryFieldExtras + HardwareField + TowerField>(
     encoder: &RowEncoder<F>,
     coeffs: &[Flat<F>],
     triples: &[[usize; 3]],
-    r_quad: &[Flat<F>],
+    r_quad: &DrawnChallenges<F>,
     mask: usize,
     message_len: usize,
     opening: &Opening<F>,
 ) -> bool {
-    if coeffs.len() != 2 * encoder.code_len() || r_quad.len() != triples.len() {
+    if coeffs.len() != 2 * encoder.code_len() || r_quad.values.len() != triples.len() {
         return false;
     }
 
@@ -533,7 +674,7 @@ pub fn verify_quadratic<F: BinaryFieldExtras + HardwareField + TowerField>(
 
             let mut acc = values[mask];
             for (t, [x, y, z]) in triples.iter().enumerate() {
-                acc += r_quad[t] * (values[*x] * values[*y] - values[*z]);
+                acc += r_quad.values[t] * (values[*x] * values[*y] - values[*z]);
             }
 
             acc == expected
@@ -571,9 +712,16 @@ pub fn verify_opening<F: TowerField + HardwareField, H: Hasher>(
 
 pub fn weights_at_columns<F: BinaryFieldExtras + HardwareField + TowerField>(
     encoder: &RowEncoder<F>,
-    messages: &[Vec<Flat<F>>],
+    batch: LinearBatch<F>,
     columns: &[usize],
 ) -> Result<OpenedWeights<F>> {
+    let LinearBatch {
+        weights: messages,
+        rows: rows_used,
+        target,
+        scale,
+    } = batch;
+
     if columns.iter().any(|&c| c >= encoder.domain_len()) {
         return Err(Error::Protocol {
             protocol: "ligero",
@@ -585,11 +733,21 @@ pub fn weights_at_columns<F: BinaryFieldExtras + HardwareField + TowerField>(
     let k = encoder.code_len();
     let buffers = || (vec![zero; k], vec![zero; k - 1]);
 
+    let scaled = |mut row: Vec<Flat<F>>| {
+        for v in row.iter_mut() {
+            *v *= scale;
+        }
+
+        row
+    };
+
     #[cfg(feature = "parallel")]
     let rows = messages
         .par_iter()
         .map_init(buffers, |(coeffs, scratch), message| {
-            encoder.encode_at(message, columns, coeffs, scratch)
+            encoder
+                .encode_at(message, columns, coeffs, scratch)
+                .map(scaled)
         })
         .collect::<Result<Vec<_>>>()?;
 
@@ -599,13 +757,19 @@ pub fn weights_at_columns<F: BinaryFieldExtras + HardwareField + TowerField>(
 
         messages
             .iter()
-            .map(|message| encoder.encode_at(message, columns, &mut coeffs, &mut scratch))
+            .map(|message| {
+                encoder
+                    .encode_at(message, columns, &mut coeffs, &mut scratch)
+                    .map(scaled)
+            })
             .collect::<Result<Vec<_>>>()?
     };
 
     Ok(OpenedWeights {
         columns: columns.to_vec(),
         rows,
+        rows_used,
+        target: target * scale,
     })
 }
 
@@ -910,10 +1074,12 @@ mod tests {
             .map(|i| encoded(&encoder, &geom, 100 * i + 1))
             .collect();
 
-        let coeffs: Vec<Flat<F>> = (0..3).map(|i| mix(i as u128 + 7_000)).collect();
+        let coeffs = DrawnChallenges {
+            values: (0..3).map(|i| mix(i as u128 + 7_000)).collect(),
+        };
         let mask = 3;
 
-        let honest = interleaved_response(&rows, &coeffs, mask, geom.domain_len);
+        let honest = interleaved_response(&rows, &coeffs.values, mask, geom.domain_len);
         let wire = wire_form(&encoder, &honest, geom.code_len);
         let opening = opening_at(&rows, &OPENED);
         let k = geom.code_len;
@@ -970,8 +1136,10 @@ mod tests {
             })
             .collect();
 
-        let coeffs = [mix(12_001), mix(12_002)];
-        let response = interleaved_response(&rows, &coeffs, blind, geom.domain_len);
+        let coeffs = DrawnChallenges {
+            values: vec![mix(12_001), mix(12_002)],
+        };
+        let response = interleaved_response(&rows, &coeffs.values, blind, geom.domain_len);
         let opening = opening_at(&rows, &OPENED);
 
         assert!(verify_interleaved(
@@ -1004,10 +1172,12 @@ mod tests {
             .map(|i| encoded(&encoder, &geom, 200 * i + 3))
             .collect();
 
-        let coeffs: Vec<Flat<F>> = (0..3).map(|i| mix(i as u128 + 8_000)).collect();
+        let coeffs = DrawnChallenges {
+            values: (0..3).map(|i| mix(i as u128 + 8_000)).collect(),
+        };
         let mask = 3;
 
-        let response = interleaved_response(&rows, &coeffs, mask, geom.domain_len);
+        let response = interleaved_response(&rows, &coeffs.values, mask, geom.domain_len);
         let mut opening = opening_at(&rows, &OPENED);
 
         opening.columns[0].1[0] += Flat::from_raw(F::ONE);
@@ -1021,6 +1191,48 @@ mod tests {
             mask,
             &opening,
         ));
+    }
+
+    #[test]
+    fn shared_row_error_cancels_only_under_equal_weights() {
+        let geom = geometry();
+        let encoder = RowEncoder::<F>::new(&geom).unwrap();
+        let k = geom.code_len;
+
+        let error: Vec<Flat<F>> = (0..geom.domain_len)
+            .map(|c| mix(c as u128 + 9_000))
+            .collect();
+
+        let mut rows: Vec<Vec<Flat<F>>> = (0..3)
+            .map(|i| encoded(&encoder, &geom, 300 * i + 5))
+            .collect();
+
+        for row in &mut rows[..2] {
+            for (v, &e) in row.iter_mut().zip(&error) {
+                *v += e;
+            }
+        }
+
+        let blind = 2;
+        let opening = opening_at(&rows, &OPENED);
+
+        let accepts = |values: Vec<Flat<F>>| {
+            let weights = DrawnChallenges { values };
+            let response = interleaved_response(&rows, &weights.values, blind, geom.domain_len);
+
+            verify_interleaved(
+                &encoder,
+                &wire_form(&encoder, &response, k),
+                k,
+                &weights,
+                &[0, 1],
+                blind,
+                &opening,
+            )
+        };
+
+        assert!(accepts(vec![mix(1), mix(1)]));
+        assert!(!accepts(vec![mix(1), mix(2)]));
     }
 
     #[test]
@@ -1062,7 +1274,16 @@ mod tests {
 
         rows.push(product_row(&encoder, &geom, &mask));
 
-        let weights: Vec<Vec<Flat<F>>> = weight_msgs
+        let challenges = LinearChallenges {
+            scale: mix(23),
+            tensor: Vec::new(),
+        };
+
+        let batch = |target| LinearBatch::new(&challenges, weight_msgs.clone(), target);
+
+        let honest = batch(target);
+        let weights: Vec<Vec<Flat<F>>> = honest
+            .weights()
             .iter()
             .map(|m| {
                 let mut row = vec![Flat::from_raw(F::ZERO); geom.domain_len];
@@ -1074,9 +1295,7 @@ mod tests {
             })
             .collect();
 
-        let opened_weights = weights_at_columns(&encoder, &weight_msgs, &OPENED).unwrap();
         let mask = 2;
-
         let response: Vec<Flat<F>> = (0..geom.domain_len)
             .map(|c| {
                 let mut acc = rows[mask][c];
@@ -1088,27 +1307,24 @@ mod tests {
             })
             .collect();
 
-        let rows_used = [0usize, 1];
         let opening = opening_at(&rows, &OPENED);
         let wire = wire_form(&encoder, &response, 2 * geom.code_len);
+
+        let opened = |batch: LinearBatch<F>| weights_at_columns(&encoder, batch, &OPENED).unwrap();
 
         assert!(verify_linear(
             &encoder,
             &wire,
-            &opened_weights,
-            &rows_used,
+            &opened(honest),
             mask,
-            target,
-            &opening,
+            &opening
         ));
 
         assert!(!verify_linear(
             &encoder,
             &wire,
-            &opened_weights,
-            &rows_used,
+            &opened(batch(target + Flat::from_raw(F::ONE))),
             mask,
-            target + Flat::from_raw(F::ONE),
             &opening,
         ));
     }
@@ -1159,7 +1375,9 @@ mod tests {
         let mask = 3;
 
         let triples = [[0usize, 1, 2]];
-        let r_quad = [mix(1_009)];
+        let r_quad = DrawnChallenges {
+            values: vec![mix(1_009)],
+        };
 
         let (rows, response) = build(false);
 
@@ -1286,9 +1504,16 @@ mod tests {
         let mut spread = spread_columns(&geom);
         spread.sort_unstable();
 
-        let opened = weights_at_columns(&encoder, &messages, &spread).unwrap();
+        let challenges = LinearChallenges {
+            scale: mix(23),
+            tensor: Vec::new(),
+        };
 
-        for (message, row) in messages.iter().zip(&opened.rows) {
+        let batch = LinearBatch::new(&challenges, messages, Flat::from_raw(F::ZERO));
+        let scaled = batch.weights();
+        let opened = weights_at_columns(&encoder, batch, &spread).unwrap();
+
+        for (message, row) in scaled.iter().zip(&opened.rows) {
             let mut full = vec![Flat::from_raw(F::ZERO); geom.domain_len];
             full[..message.len()].copy_from_slice(message);
 
@@ -1306,9 +1531,78 @@ mod tests {
         let encoder = RowEncoder::<F>::new(&geom).unwrap();
         let coeffs: Vec<Flat<F>> = (0..geom.code_len).map(|i| mix(i as u128)).collect();
 
+        let challenges = LinearChallenges {
+            scale: mix(23),
+            tensor: Vec::new(),
+        };
+
+        let batch = LinearBatch::new(&challenges, vec![coeffs.clone()], Flat::from_raw(F::ZERO));
+
         assert!(encoder.evaluate_at(&coeffs, &[9, 1]).is_err());
         assert!(encoder.evaluate_at(&coeffs, &[1, geom.domain_len]).is_err());
-        assert!(weights_at_columns(&encoder, core::slice::from_ref(&coeffs), &[40, 9]).is_err());
+        assert!(weights_at_columns(&encoder, batch, &[40, 9]).is_err());
+    }
+
+    #[test]
+    fn linear_tensor_is_product_over_set_bits() {
+        let [a, b, c] = [mix(11), mix(12), mix(13)];
+        let one = Flat::from_raw(F::ONE);
+
+        let challenges = |tensor: Vec<Flat<F>>| LinearChallenges {
+            scale: mix(10),
+            tensor,
+        };
+
+        assert_eq!(challenges(vec![]).tensor(1).unwrap(), vec![one]);
+        assert_eq!(challenges(vec![a]).tensor(2).unwrap(), vec![one, a]);
+        assert_eq!(
+            challenges(vec![a, b]).tensor(4).unwrap(),
+            vec![one, a, b, a * b]
+        );
+
+        assert_eq!(
+            challenges(vec![a, b, c]).tensor(8).unwrap(),
+            vec![one, a, b, a * b, c, a * c, b * c, a * b * c],
+        );
+    }
+
+    #[test]
+    fn linear_tensor_truncates_within_its_count() {
+        let challenges = LinearChallenges {
+            scale: mix(10),
+            tensor: vec![mix(11), mix(12)],
+        };
+
+        let full = challenges.tensor(4).unwrap();
+
+        assert_eq!(challenges.tensor(3).unwrap(), full[..3]);
+        assert!(challenges.tensor(2).is_err());
+        assert!(challenges.tensor(5).is_err());
+    }
+
+    #[test]
+    fn linear_batch_scales_every_weight_and_target() {
+        let zero = Flat::from_raw(F::ZERO);
+        let scale = mix(10);
+
+        let challenges = LinearChallenges {
+            scale,
+            tensor: Vec::new(),
+        };
+
+        let weights = vec![vec![mix(1), mix(2)], vec![zero, zero], vec![zero, mix(3)]];
+        let batch = LinearBatch::new(&challenges, weights, mix(4));
+
+        assert_eq!(batch.rows(), [0, 2]);
+        assert_eq!(
+            batch.weights(),
+            [
+                vec![scale * mix(1), scale * mix(2)],
+                vec![zero, scale * mix(3)]
+            ]
+        );
+
+        assert_eq!(batch.target(), scale * mix(4));
     }
 
     #[cfg(feature = "blake3")]

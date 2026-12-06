@@ -10,8 +10,8 @@ use alloc::vec::Vec;
 use hekate_core::config::Config;
 use hekate_core::errors;
 use hekate_core::ligero::{
-    Opening, verify_interleaved, verify_linear, verify_opening, verify_quadratic,
-    weights_at_columns,
+    DrawnChallenges, LinearChallenges, Opening, verify_interleaved, verify_linear, verify_opening,
+    verify_quadratic, weights_at_columns,
 };
 use hekate_core::proofs::{InnerProof, OuterOpening};
 use hekate_core::protocol;
@@ -20,8 +20,7 @@ use hekate_crypto::Hasher;
 use hekate_crypto::transcript::Transcript;
 use hekate_math::Flat;
 use hekate_program::outer::{
-    EvalRecord, OuterLayout, OuterStatement, TableRecord, linear_tensor_vars, linear_weights,
-    statement_rows,
+    EvalRecord, OuterLayout, OuterStatement, TableRecord, linear_weights, statement_rows,
 };
 use tracing::{instrument, trace_span, warn};
 
@@ -95,35 +94,23 @@ where
 
     let to_flat = |v: &[F]| -> Vec<Flat<F>> { v.iter().map(|x| x.to_hardware()).collect() };
 
-    let r_data: Vec<F> = (0..layout.data_blind())
-        .map(|_| transcript.challenge_field::<F>(b"outer_r_data"))
-        .collect::<Result<_, _>>()?;
+    let r_data = DrawnChallenges::<F>::draw(transcript, b"outer_r_data", layout.data_blind())?;
 
     transcript.append_field_list(b"outer_w_data", &outer.data_interleaved);
 
     let masks = layout.masks();
-
-    let r_mask: Vec<F> = (0..masks.len())
-        .map(|_| transcript.challenge_field::<F>(b"outer_r_mask"))
-        .collect::<Result<_, _>>()?;
+    let r_mask = DrawnChallenges::<F>::draw(transcript, b"outer_r_mask", masks.len())?;
 
     transcript.append_field_list(b"outer_w_mask", &outer.mask_interleaved);
 
     let rows = statement_rows(records, eval, &statement)?;
-    let lin_vars = linear_tensor_vars(rows);
-
-    let r_lin: Vec<F> = trace_span!("r_lin", rows, lin_vars).in_scope(|| {
-        (0..lin_vars)
-            .map(|_| transcript.challenge_field::<F>(b"outer_r_lin"))
-            .collect::<Result<_, _>>()
-    })?;
+    let r_lin =
+        trace_span!("r_lin", rows).in_scope(|| LinearChallenges::<F>::draw(transcript, rows))?;
 
     transcript.append_field_list(b"outer_q", &outer.linear);
 
     let triples = layout.hadamard_triples();
-    let r_quad: Vec<F> = (0..triples.len())
-        .map(|_| transcript.challenge_field::<F>(b"outer_r_quad"))
-        .collect::<Result<_, _>>()?;
+    let r_quad = DrawnChallenges::<F>::draw(transcript, b"outer_r_quad", triples.len())?;
 
     transcript.append_field_list(b"outer_p0", &outer.quadratic);
 
@@ -175,7 +162,7 @@ where
                     encoder,
                     &to_flat(&outer.data_interleaved),
                     geom.code_len,
-                    &to_flat(&r_data),
+                    &r_data,
                     &data_rows,
                     layout.data_blind(),
                     &stacked,
@@ -183,7 +170,7 @@ where
                     encoder,
                     &to_flat(&outer.mask_interleaved),
                     2 * geom.code_len,
-                    &to_flat(&r_mask),
+                    &r_mask,
                     &masks,
                     layout.mask_blind(),
                     &stacked,
@@ -200,17 +187,15 @@ where
         let linear = || -> Result<(), Rejection> {
             let batch = trace_span!("linear_weights")
                 .in_scope(|| linear_weights(&layout, &statement, records, eval, &r_lin))?;
-            let encoded = trace_span!("encode_weights", rows = batch.rows.len())
-                .in_scope(|| weights_at_columns(encoder, &batch.weights, &columns))?;
+            let encoded = trace_span!("encode_weights", rows = batch.rows().len())
+                .in_scope(|| weights_at_columns(encoder, batch, &columns))?;
 
             let holds = trace_span!("linear").in_scope(|| {
                 verify_linear(
                     encoder,
                     &to_flat(&outer.linear),
                     &encoded,
-                    &batch.rows,
                     layout.linear_mask(),
-                    batch.target,
                     &stacked,
                 )
             });
@@ -224,7 +209,7 @@ where
                     encoder,
                     &to_flat(&outer.quadratic),
                     &triples,
-                    &to_flat(&r_quad),
+                    &r_quad,
                     layout.quadratic_mask(),
                     layout.message_len,
                     &stacked,

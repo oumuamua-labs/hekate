@@ -103,6 +103,52 @@ pub struct BusWeights<F: HardwareField> {
     pub bus_sum: Flat<F>,
 }
 
+/// The powers of `α` one table's ZeroCheck gives its checks:
+/// one per root, boundary constraint and blind telescope,
+/// in that order, then two consecutive powers per bus column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlphaSchedule {
+    pub roots: usize,
+    pub boundary: usize,
+    pub blinds: usize,
+    pub buses: usize,
+}
+
+impl AlphaSchedule {
+    pub fn blind_first(&self) -> usize {
+        self.roots + self.boundary
+    }
+
+    pub fn bus_first(&self) -> usize {
+        self.blind_first() + self.blinds
+    }
+
+    pub fn terms(&self) -> usize {
+        self.bus_first() + 2 * self.buses
+    }
+
+    pub fn power<F: TowerField + HardwareField>(index: usize, alpha: Flat<F>) -> Flat<F> {
+        (0..index).fold(Flat::from_raw(F::ONE), |p, _| p * alpha)
+    }
+
+    /// Yields `α^k` for each check ahead of the buses,
+    /// in order: the roots, the boundary, then the blinds.
+    pub fn powers<F: TowerField + HardwareField>(
+        &self,
+        alpha: Flat<F>,
+    ) -> impl Iterator<Item = Flat<F>> + use<F> {
+        core::iter::successors(Some(Flat::from_raw(F::ONE)), move |&p| Some(p * alpha))
+            .take(self.bus_first())
+    }
+
+    pub fn bus_weights<F: TowerField + HardwareField>(
+        &self,
+        alpha: Flat<F>,
+    ) -> impl Iterator<Item = BusWeights<F>> + use<F> {
+        bus_alpha_weights(Self::power(self.bus_first(), alpha), alpha).take(self.buses)
+    }
+}
+
 /// One endpoint of a logUp bus.
 ///
 /// Per row `i` it adds `s(i) / (γ + Σ β^j · source_j(i))` to
@@ -1029,5 +1075,32 @@ mod tests {
         let resp = svc.respond(&[20, 21], 23).unwrap();
 
         validate_bus_tags::<Block128>([("svc", &req), ("svc", &resp)]).unwrap();
+    }
+
+    #[test]
+    fn alpha_schedule_gives_each_check_its_own_power() {
+        let alpha = Block128::from(0x9E37_79B9u128).to_hardware();
+        let schedule = AlphaSchedule {
+            roots: 3,
+            boundary: 2,
+            blinds: 1,
+            buses: 4,
+        };
+
+        let mut seen: Vec<Flat<Block128>> = schedule.powers(alpha).collect();
+        for w in schedule.bus_weights(alpha) {
+            seen.extend([w.consistency, w.bus_sum]);
+        }
+
+        let expected: Vec<Flat<Block128>> = (0..schedule.terms())
+            .map(|k| AlphaSchedule::power(k, alpha))
+            .collect();
+
+        assert_eq!(seen, expected);
+        assert!(
+            seen.iter()
+                .enumerate()
+                .all(|(i, a)| seen[i + 1..].iter().all(|b| a != b))
+        );
     }
 }

@@ -61,7 +61,7 @@ use hekate_program::outer::{
     eval_record, table_record,
 };
 use hekate_program::permutation::{
-    self, BusFraction, PermutationCheckSpec, RankClock, RankTable, TableHeight, bus_alpha_weights,
+    self, AlphaSchedule, BusFraction, PermutationCheckSpec, RankClock, RankTable, TableHeight,
     bus_columns, plane_basis, rank_clocks,
 };
 use hekate_program::predicate::{LevelEntry, level_rounds};
@@ -1046,21 +1046,18 @@ where
         let boundary_constraints = statics.boundary;
         let sumcheck_degree = shape.sumcheck_degree;
 
-        // LogUp α_pow offset must match the prover's
-        // continuation past AIR + boundary + blinding.
-        let logup_alpha_offset =
-            ast.roots.len() + boundary_constraints.len() + config.blind_units();
-
-        let mut alpha_logup_start = Flat::from_raw(F::ONE);
-        for _ in 0..logup_alpha_offset {
-            alpha_logup_start *= alpha;
-        }
+        let schedule = AlphaSchedule {
+            roots: ast.roots.len(),
+            boundary: boundary_constraints.len(),
+            blinds: config.blind_units(),
+            buses: shape.bus_columns,
+        };
 
         let mut initial_claim = Flat::from_raw(F::ZERO);
         for (claim, w) in logup_aux
             .claimed_sums
             .iter()
-            .zip(bus_alpha_weights(alpha_logup_start, alpha))
+            .zip(schedule.bus_weights(alpha))
         {
             initial_claim += w.bus_sum * claim.to_hardware();
         }
@@ -1209,22 +1206,21 @@ where
         }
 
         let mut expected_val = Flat::from_raw(F::ZERO);
-        let mut alpha_pow = Flat::from_raw(F::ONE);
+        let mut powers = schedule.powers(alpha);
         let mut main_constraints_sum = Flat::from_raw(F::ZERO);
 
         // B. Main Constraints
         let constraint_evals = ast.evaluate(&current_row_subst, &next_row);
 
-        for eval in constraint_evals {
-            main_constraints_sum += eval * alpha_pow;
-            alpha_pow *= alpha;
+        for (eval, power) in constraint_evals.into_iter().zip(powers.by_ref()) {
+            main_constraints_sum += eval * power;
         }
 
         // Factor out eq_zc_eval
         expected_val += main_constraints_sum * eq_zc_eval;
 
         // C. Boundary Constraints
-        for bc in boundary_constraints {
+        for (bc, power) in boundary_constraints.iter().zip(powers.by_ref()) {
             if bc.col_idx >= current_row.len() {
                 return Err(Rejection::Program(errors::Error::Protocol {
                     protocol: "verifier",
@@ -1243,12 +1239,11 @@ where
             let trace_val = current_row[bc.col_idx];
             let eq_eval = point.weight(bc.row_idx);
 
-            expected_val += (trace_val - pub_val) * eq_eval * alpha_pow;
-            alpha_pow *= alpha;
+            expected_val += (trace_val - pub_val) * eq_eval * power;
         }
 
         // D. Blinding Polynomial (Telescopic Sum)
-        for k in 0..config.blind_units() {
+        for (k, power) in (0..config.blind_units()).zip(powers.by_ref()) {
             // Extract blinding values directly
             // from the verified proof.
             let b_k = trace_values[trace_width + k];
@@ -1259,8 +1254,7 @@ where
                 }))?;
 
             // b_k * alpha - b_k_next * alpha = (b_k - b_k_next) * alpha
-            expected_val += (b_k - b_k_next) * alpha_pow;
-            alpha_pow *= alpha;
+            expected_val += (b_k - b_k_next) * power;
         }
 
         // E. LogUp consistency + bus-sum at r_final
@@ -1268,7 +1262,7 @@ where
             let challenges = [gamma.to_hardware(), beta.to_hardware()];
             let planes = plane_basis::<F>()?;
 
-            let mut weights = bus_alpha_weights(alpha_pow, alpha);
+            let mut weights = schedule.bus_weights(alpha);
             for (c, column) in bus_columns(bus_specs, sumcheck_degree).iter().enumerate() {
                 let fraction = |idx: usize| {
                     BusFraction::new(

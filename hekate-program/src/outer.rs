@@ -11,8 +11,8 @@ use crate::expander::{
 use crate::fold_pool::{FoldPool, PoolTable};
 use crate::linearized::{self, RingGadget, linearized_coeffs};
 use crate::permutation::{
-    BusColumn, BusFraction, BusGroup, PermutationCheckSpec, RankClock, bus_alpha_weights,
-    bus_columns, bus_draw_events, h_planes, plane_basis,
+    AlphaSchedule, BusColumn, BusFraction, BusGroup, PermutationCheckSpec, RankClock, bus_columns,
+    bus_draw_events, h_planes, plane_basis,
 };
 use crate::predicate::{
     AffineRow, ClaimLayout, Form, LevelEntry, PredicateRows, Unknown, WireRole, compile,
@@ -23,10 +23,10 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::mem;
 use core::ops::Range;
 use hekate_core::config::Config;
 use hekate_core::errors;
+use hekate_core::ligero::{LinearBatch, LinearChallenges};
 use hekate_core::outer::{OUTER_MASK_ROWS, OuterGeometry};
 use hekate_core::poly::univariate::{MAX_POINTS, UnivariatePoly};
 use hekate_core::skip::{SkipDomain, SkipLanes, SkipPlan, SkipPoint};
@@ -43,12 +43,6 @@ const SKIP_MIN_VARS_HIGH_DEGREE: usize = 12;
 const SKIP_HIGH_DEGREE: usize = 5;
 const SKIP_BLOCK8_VARS: usize = 6;
 const SKIP_BLOCK16_VARS: usize = 7;
-
-pub struct LinearBatch<F> {
-    pub weights: Vec<Vec<Flat<F>>>,
-    pub rows: Vec<usize>,
-    pub target: Flat<F>,
-}
 
 /// Claimed-sum endpoints `(pad, masked sum)` per group.
 type BusSums<'r, F> = BTreeMap<&'r BusGroup, Vec<(u32, Flat<F>)>>;
@@ -88,11 +82,23 @@ pub struct ConsistencyInputs<F> {
     pub val_final_masked: Flat<F>,
 }
 
-impl<F: HardwareField> ConsistencyInputs<F> {
+impl<F: TowerField + HardwareField> ConsistencyInputs<F> {
+    fn schedule(&self, roots: usize) -> AlphaSchedule {
+        AlphaSchedule {
+            roots,
+            boundary: self.boundary.len(),
+            blinds: self.telescope.len(),
+            buses: self.buses.len(),
+        }
+    }
+
     /// `α^k · eq_zc` for `k` in `0..roots`, the
     /// weight root `k` carries in the consistency row.
     fn root_weights(&self, roots: usize) -> impl Iterator<Item = Flat<F>> + '_ {
-        core::iter::successors(Some(self.eq_zc), |w| Some(*w * self.alpha)).take(roots)
+        self.schedule(roots)
+            .powers(self.alpha)
+            .take(roots)
+            .map(move |p| p * self.eq_zc)
     }
 }
 
@@ -863,26 +869,6 @@ impl<'l, F: TowerField + HardwareField> Accumulator<'l, F> {
 
         self.target += scale * row.constant;
     }
-
-    /// The weight rows that hold a nonzero
-    /// entry, with their oracle row indices.
-    fn batch(mut self) -> LinearBatch<F> {
-        let zero = Flat::from_raw(F::ZERO);
-        let rows: Vec<usize> = (0..self.weights.len())
-            .filter(|&r| self.weights[r].iter().any(|v| *v != zero))
-            .collect();
-
-        let weights = rows
-            .iter()
-            .map(|&r| mem::take(&mut self.weights[r]))
-            .collect();
-
-        LinearBatch {
-            weights,
-            rows,
-            target: self.target,
-        }
-    }
 }
 
 struct Sweep<F> {
@@ -1339,15 +1325,15 @@ where
         }
     }
 
-    let logup_alpha_offset = ast.roots.len() + boundary_constraints.len() + inputs.blinding_columns;
-
-    let mut alpha_pow = Flat::from_raw(F::ONE);
-    for _ in 0..logup_alpha_offset {
-        alpha_pow *= inputs.alpha;
-    }
+    let schedule = AlphaSchedule {
+        roots: ast.roots.len(),
+        boundary: boundary_constraints.len(),
+        blinds: inputs.blinding_columns,
+        buses: columns.len(),
+    };
 
     let initial: Vec<(Unknown, Flat<F>)> = (0..columns.len() as u32)
-        .zip(bus_alpha_weights(alpha_pow, inputs.alpha))
+        .zip(schedule.bus_weights(inputs.alpha))
         .map(|(c, w)| (Unknown::Pad(inputs.pads.claimed_sums + c), w.bus_sum))
         .collect();
 
@@ -1534,30 +1520,23 @@ pub fn consistency_row<F: TowerField + HardwareField>(
         constant: inputs.val_final_masked,
     };
 
-    let mut alpha_pow = Flat::from_raw(F::ONE);
+    let schedule = inputs.schedule(roots);
+    let mut powers = schedule.powers(inputs.alpha).skip(roots);
 
-    for _ in 0..roots {
-        alpha_pow *= inputs.alpha;
-    }
-
-    for &(claim, public, eq_row) in &inputs.boundary {
-        let weight = eq_row * alpha_pow;
+    for (&(claim, public, eq_row), power) in inputs.boundary.iter().zip(powers.by_ref()) {
+        let weight = eq_row * power;
 
         row.unknowns.push((Unknown::Claim(first + claim), weight));
 
         row.constant += public * weight;
-        alpha_pow *= inputs.alpha;
     }
 
-    for &(b, b_next) in &inputs.telescope {
-        row.unknowns.push((Unknown::Claim(first + b), alpha_pow));
-        row.unknowns
-            .push((Unknown::Claim(first + b_next), alpha_pow));
-
-        alpha_pow *= inputs.alpha;
+    for (&(b, b_next), power) in inputs.telescope.iter().zip(powers.by_ref()) {
+        row.unknowns.push((Unknown::Claim(first + b), power));
+        row.unknowns.push((Unknown::Claim(first + b_next), power));
     }
 
-    let weights = bus_alpha_weights(alpha_pow, inputs.alpha);
+    let weights = schedule.bus_weights(inputs.alpha);
 
     for (column, w) in inputs.buses.iter().zip(weights) {
         let consistency = column_terms(column, first, &inputs.planes, &mut |_| {});
@@ -1843,13 +1822,6 @@ pub fn aux_filler_len(layout: &OuterLayout, code_len: usize) -> usize {
     wire_rows * (code_len - layout.message_len) + code_len + 3 * product - 1 - layout.message_len
 }
 
-/// Challenge count for `outer_r_lin`:
-/// a scale on every weight, then the tensor;
-/// together they batch the affine rows at `(⌈log2 rows⌉ + 1) / |F|`.
-pub fn linear_tensor_vars(rows: usize) -> usize {
-    rows.next_power_of_two().ilog2() as usize + 1
-}
-
 /// Weights and target of the linear test on
 /// the rows [`assemble`] builds, computed
 /// from the records without building them.
@@ -1858,18 +1830,12 @@ pub fn linear_weights<F: TraceCompatibleField>(
     statement: &OuterStatement,
     records: &[TableRecord<'_, F>],
     eval: &EvalRecord<F>,
-    tensor: &[F],
+    challenges: &LinearChallenges<F>,
 ) -> errors::Result<LinearBatch<F>> {
     let rows = statement_rows(records, eval, statement)?;
+    let acc = weigh_records(layout, records, eval, &challenges.tensor(rows)?)?;
 
-    if tensor.len() != linear_tensor_vars(rows) {
-        return Err(errors::Error::Protocol {
-            protocol: "outer",
-            message: "linear batch takes ceil(log2(affine rows)) + 1 challenges",
-        });
-    }
-
-    weigh_records(layout, records, eval, &expand_batch_tensor(tensor, rows))
+    Ok(LinearBatch::new(challenges, acc.weights, acc.target))
 }
 
 /// Weights and target of the linear test on built rows:
@@ -1877,20 +1843,11 @@ pub fn linear_weights<F: TraceCompatibleField>(
 pub fn linear_weights_of_rows<F: TraceCompatibleField>(
     layout: &OuterLayout,
     rows: &OuterRows<'_, F>,
-    tensor: &[F],
+    challenges: &LinearChallenges<F>,
 ) -> errors::Result<LinearBatch<F>> {
-    if tensor.len() != linear_tensor_vars(rows.affine.len()) {
-        return Err(errors::Error::Protocol {
-            protocol: "outer",
-            message: "linear batch takes ceil(log2(affine rows)) + 1 challenges",
-        });
-    }
+    let acc = weigh_rows(layout, rows, &challenges.tensor(rows.affine.len())?)?;
 
-    weigh_rows(
-        layout,
-        rows,
-        &expand_batch_tensor(tensor, rows.affine.len()),
-    )
+    Ok(LinearBatch::new(challenges, acc.weights, acc.target))
 }
 
 /// Builds a table's ring-switch plan with the `h` planes of `shape`
@@ -1942,10 +1899,13 @@ where
     let mut sumcheck_events: u128 = 0;
 
     for (statics, shape) in tables {
-        let terms = statics.ast.roots.len()
-            + statics.boundary.len()
-            + config.blind_units()
-            + 2 * shape.bus_columns;
+        let terms = AlphaSchedule {
+            roots: statics.ast.roots.len(),
+            boundary: statics.boundary.len(),
+            blinds: config.blind_units(),
+            buses: shape.bus_columns,
+        }
+        .terms();
 
         let round = shape.sumcheck_degree + usize::from(shape.subfield_units);
 
@@ -2198,28 +2158,6 @@ fn stray_product() -> errors::Error {
     }
 }
 
-fn expand_batch_tensor<F: TowerField + HardwareField>(tensor: &[F], len: usize) -> Vec<Flat<F>> {
-    let mut scales = vec![Flat::from_raw(F::ZERO); len];
-
-    let (rho, tensor) = match tensor.split_first() {
-        Some(split) if len > 0 => split,
-        _ => return scales,
-    };
-
-    scales[0] = rho.to_hardware();
-
-    for (j, &r) in tensor.iter().enumerate() {
-        let half = 1usize << j;
-        let scale = r.to_hardware();
-
-        for i in half..len.min(half << 1) {
-            scales[i] = scales[i - half] * scale;
-        }
-    }
-
-    scales
-}
-
 /// Tells whether `c` lies in GF(2^8), the tower elements
 /// with every coordinate past the first byte zero.
 fn in_byte_field<F: TowerField>(c: &F) -> bool {
@@ -2265,12 +2203,12 @@ fn lagrange_weights<F: TowerField + HardwareField>(degree: usize, r: Flat<F>) ->
         .collect()
 }
 
-fn weigh_records<F: TraceCompatibleField>(
-    layout: &OuterLayout,
+fn weigh_records<'l, F: TraceCompatibleField>(
+    layout: &'l OuterLayout,
     records: &[TableRecord<'_, F>],
     eval: &EvalRecord<F>,
     scales: &[Flat<F>],
-) -> errors::Result<LinearBatch<F>> {
+) -> errors::Result<Accumulator<'l, F>> {
     let buses = bus_endpoints(records);
     let tables: usize = records.iter().map(TableRecord::affine_rows).sum();
 
@@ -2326,7 +2264,7 @@ fn weigh_records<F: TraceCompatibleField>(
         acc.row(&bus_sum_row(endpoints), scale, 0);
     }
 
-    Ok(acc.batch())
+    Ok(acc)
 }
 
 fn weigh_table<F: TowerField + HardwareField>(
@@ -2442,11 +2380,11 @@ fn weigh_table<F: TowerField + HardwareField>(
     Ok(())
 }
 
-fn weigh_rows<F: TraceCompatibleField>(
-    layout: &OuterLayout,
+fn weigh_rows<'l, F: TraceCompatibleField>(
+    layout: &'l OuterLayout,
     rows: &OuterRows<'_, F>,
     scales: &[Flat<F>],
-) -> errors::Result<LinearBatch<F>> {
+) -> errors::Result<Accumulator<'l, F>> {
     let mut acc = Accumulator::new(layout);
     for (row, &scale) in rows.affine.iter().zip(scales) {
         acc.row(row, scale, 0);
@@ -2460,7 +2398,7 @@ fn weigh_rows<F: TraceCompatibleField>(
         })?;
     }
 
-    Ok(acc.batch())
+    Ok(acc)
 }
 
 fn bus_endpoints<'r, F: TowerField>(records: &'r [TableRecord<'_, F>]) -> BusSums<'r, F> {
@@ -2638,6 +2576,8 @@ mod tests {
     use core::ops::Range;
     use hekate_core::config;
     use hekate_core::trace::ColumnType;
+    use hekate_crypto::DefaultHasher;
+    use hekate_crypto::transcript::Transcript;
     use hekate_math::{Block128, Block256};
 
     type F = Block256;
@@ -2711,6 +2651,12 @@ mod tests {
             .wrapping_add(0x51ed_2701);
 
         F::new(Block128(lo), Block128(!lo)).to_hardware()
+    }
+
+    fn linear_challenges(rows: usize) -> LinearChallenges<F> {
+        let mut transcript = Transcript::<DefaultHasher>::new(b"outer-weights");
+
+        LinearChallenges::draw(&mut transcript, rows).unwrap()
     }
 
     fn bus_ast() -> ConstraintAst<F> {
@@ -3772,55 +3718,6 @@ mod tests {
     }
 
     #[test]
-    fn batch_tensor_is_product_over_set_bits() {
-        let rho = F::from(0x5a5a_a5a5_0f0f_f0f0u128);
-        let a = F::from(0x1234_5678_9abc_def0u128);
-        let b = F::from(0x0fed_cba9_8765_4321u128);
-        let c = F::from(0xdead_beef_cafe_babeu128);
-
-        let (fr, fa, fb, fc) = (
-            rho.to_hardware(),
-            a.to_hardware(),
-            b.to_hardware(),
-            c.to_hardware(),
-        );
-
-        assert_eq!(expand_batch_tensor(&[rho], 1), vec![fr]);
-        assert_eq!(expand_batch_tensor(&[rho, a], 2), vec![fr, fr * fa]);
-        assert_eq!(
-            expand_batch_tensor(&[rho, a, b], 4),
-            vec![fr, fr * fa, fr * fb, fr * fa * fb]
-        );
-
-        assert_eq!(
-            expand_batch_tensor(&[rho, a, b, c], 8),
-            vec![
-                fr,
-                fr * fa,
-                fr * fb,
-                fr * fa * fb,
-                fr * fc,
-                fr * fa * fc,
-                fr * fb * fc,
-                fr * fa * fb * fc,
-            ],
-        );
-    }
-
-    #[test]
-    fn batch_tensor_truncates_below_power_of_two() {
-        let rho = F::from(0x5a5a_a5a5_0f0f_f0f0u128);
-        let a = F::from(0x1234_5678_9abc_def0u128);
-        let b = F::from(0x0fed_cba9_8765_4321u128);
-
-        let full = expand_batch_tensor(&[rho, a, b], 4);
-
-        for len in 1..=4 {
-            assert_eq!(expand_batch_tensor(&[rho, a, b], len), full[..len]);
-        }
-    }
-
-    #[test]
     fn reverse_pass_reproduces_assembled_weights() {
         let asts = [rich_ast(), linear_ast(), empty_ast()];
         let levels = statement_levels(&asts);
@@ -3831,16 +3728,14 @@ mod tests {
 
         assert_eq!(assembled.affine.len(), rows);
 
-        let tensor: Vec<F> = (0..linear_tensor_vars(rows) as u128)
-            .map(|i| mix(9000 + i).to_tower())
-            .collect();
+        let challenges = linear_challenges(rows);
 
-        let got = linear_weights(&layout, &statement, &records, &eval, &tensor).unwrap();
-        let want = linear_weights_of_rows(&layout, &assembled, &tensor).unwrap();
+        let got = linear_weights(&layout, &statement, &records, &eval, &challenges).unwrap();
+        let want = linear_weights_of_rows(&layout, &assembled, &challenges).unwrap();
 
-        assert_eq!(got.rows, want.rows);
-        assert_eq!(got.weights, want.weights);
-        assert_eq!(got.target, want.target);
+        assert_eq!(got.rows(), want.rows());
+        assert_eq!(got.weights(), want.weights());
+        assert_eq!(got.target(), want.target());
     }
 
     #[test]
@@ -3897,11 +3792,9 @@ mod tests {
             let records = [record];
             let eval = eval_without_gadget();
             let rows = statement_rows(&records, &eval, &statement).unwrap();
-            let tensor: Vec<F> = (0..linear_tensor_vars(rows) as u128)
-                .map(|i| mix(8000 + i).to_tower())
-                .collect();
+            let challenges = linear_challenges(rows);
 
-            match linear_weights(&layout, &statement, &records, &eval, &tensor) {
+            match linear_weights(&layout, &statement, &records, &eval, &challenges) {
                 Err(errors::Error::Protocol { message: got, .. }) => assert_eq!(got, message),
                 _ => panic!("{message}"),
             }
@@ -4293,16 +4186,14 @@ mod tests {
 
         assert_eq!(assembled.affine.len(), rows);
 
-        let tensor: Vec<F> = (0..linear_tensor_vars(rows) as u128)
-            .map(|i| mix(9000 + i).to_tower())
-            .collect();
+        let challenges = linear_challenges(rows);
 
-        let got = linear_weights(&layout, &statement, &records, &eval, &tensor).unwrap();
-        let want = linear_weights_of_rows(&layout, &assembled, &tensor).unwrap();
+        let got = linear_weights(&layout, &statement, &records, &eval, &challenges).unwrap();
+        let want = linear_weights_of_rows(&layout, &assembled, &challenges).unwrap();
 
-        assert_eq!(got.rows, want.rows);
-        assert_eq!(got.weights, want.weights);
-        assert_eq!(got.target, want.target);
+        assert_eq!(got.rows(), want.rows());
+        assert_eq!(got.weights(), want.weights());
+        assert_eq!(got.target(), want.target());
     }
 
     #[test]
@@ -4494,11 +4385,10 @@ mod tests {
             let records = [record];
             let eval = eval_without_gadget();
             let rows = statement_rows(&records, &eval, &statement).unwrap();
-            let tensor: Vec<F> = (0..linear_tensor_vars(rows) as u128)
-                .map(|i| mix(8000 + i).to_tower())
-                .collect();
+            let challenges = linear_challenges(rows);
 
-            let fast = linear_weights(&layout, &statement, &records, &eval, &tensor).map(|_| ());
+            let fast =
+                linear_weights(&layout, &statement, &records, &eval, &challenges).map(|_| ());
             let reference = assemble(&records, &eval, &statement).map(|_| ());
 
             for got in [fast, reference] {

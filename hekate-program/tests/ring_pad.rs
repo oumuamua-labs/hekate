@@ -3,7 +3,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use hekate_core::config::Config;
+use hekate_core::ligero::{LinearBatch, LinearChallenges};
 use hekate_core::trace::{ColumnType, TraceCompatibleField};
+use hekate_crypto::DefaultHasher;
+use hekate_crypto::transcript::Transcript;
 use hekate_math::{Block128, Block256, Flat, HardwareField, TowerField};
 use hekate_program::expander::{
     RingMaps, RingSwitchPlan, VirtualExpander, claim_weights, field_bits, field_coeffs, ring_target,
@@ -11,8 +14,7 @@ use hekate_program::expander::{
 use hekate_program::fold_pool::{FoldPool, UnitWeights};
 use hekate_program::linearized::{RingGadget, linearized_coeffs};
 use hekate_program::outer::{
-    EvalInputs, LinearBatch, OuterLayout, OuterStatement, eval_record, linear_tensor_vars,
-    linear_weights, statement_rows,
+    EvalInputs, OuterLayout, OuterStatement, eval_record, linear_weights, statement_rows,
 };
 use hekate_program::predicate::{Unknown, WireRole};
 
@@ -68,8 +70,8 @@ fn linear_residual(
         }
     }
 
-    let mut residual = batch.target;
-    for (weights, &row) in batch.weights.iter().zip(&batch.rows) {
+    let mut residual = batch.target();
+    for (weights, &row) in batch.weights().iter().zip(batch.rows()) {
         for (&w, &v) in weights.iter().zip(&message[row]) {
             residual += w * v;
         }
@@ -266,11 +268,11 @@ fn claims_swapped_after_ring_challenge_are_rejected() {
     let layout = OuterLayout::new(&geom, &statement).unwrap();
 
     let rows = statement_rows(&[], &eval, &statement).unwrap();
-    let tensor: Vec<K> = (0..linear_tensor_vars(rows))
-        .map(|_| draw().to_tower())
-        .collect();
 
-    let batch = linear_weights(&layout, &statement, &[], &eval, &tensor).unwrap();
+    let mut transcript = Transcript::<DefaultHasher>::new(b"ring-pad");
+    let challenges = LinearChallenges::draw(&mut transcript, rows).unwrap();
+
+    let batch = linear_weights(&layout, &statement, &[], &eval, &challenges).unwrap();
 
     let chain = |values: &[Flat<K>]| {
         let ring: Vec<Flat<K>> = gadget
