@@ -96,12 +96,13 @@ impl<F, H: Hasher> EvaluatorVerifier<F, H>
 where
     F: HardwareField + PackableField + TraceCompatibleField,
 {
-    /// Binds every pooled table's claimed virtual evals to the two roots:
+    /// Binds every pooled table's claimed virtual evals to the pool's roots:
     /// one degree-2 sumcheck to `r`, each polynomial's master opened by the fold.
     #[instrument(skip_all, level = "trace", name = "Evaluator::verify")]
     pub fn verify(
         trace_root: &H::Digest,
         h_root: Option<&H::Digest>,
+        fixed_root: Option<&H::Digest>,
         proof: &FoldEvalProof<F>,
         transcript: &mut Transcript<H>,
         ctx: EvalVerifyContext<'_, F>,
@@ -294,6 +295,7 @@ where
         let claims = FoldClaims::<'_, F, H> {
             trace_root,
             helper_root: h_root,
+            fixed_root,
             point: &r,
             masters: &masters,
         };

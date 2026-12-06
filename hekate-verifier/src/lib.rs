@@ -61,8 +61,8 @@ use hekate_program::outer::{
     eval_record, table_record,
 };
 use hekate_program::permutation::{
-    self, AlphaSchedule, BusFraction, PermutationCheckSpec, RankClock, RankTable, TableHeight,
-    bus_columns, plane_basis, rank_clocks,
+    self, AlphaSchedule, BusFraction, PermutationCheckSpec, RankClock, TableClocks, bus_columns,
+    plane_basis, rank_clocks,
 };
 use hekate_program::predicate::{LevelEntry, level_rounds};
 use hekate_program::{
@@ -145,6 +145,8 @@ where
     F: HardwareField + PackableField + TraceCompatibleField + BinaryFieldExtras + From<u128>,
 {
     /// Verifies an `InnerProof` produced by `HekateProver::prove`.
+    /// Refuses `fixed_tree` configs, whose proofs verify through
+    /// [`Self::verify_prepared`] with [`PreparedProgram::keyed`].
     ///
     /// Replays the prover's phase ordering:
     /// 1. Bind public inputs and config into the transcript.
@@ -220,9 +222,9 @@ where
         results
     }
 
-    /// [`Self::verify`] against a program prepared once, under
-    /// the `Config` it was built with; `program_id` is checked
-    /// against the id computed when `prepared` was built.
+    /// Verifies `proof` of `instance` against `prepared`, refusing
+    /// `program_id` unless `prepared` computed it and, under
+    /// `fixed_tree`, heights no key of `prepared` names.
     #[instrument(skip_all, level = "trace", name = "verify_prepared")]
     pub fn verify_prepared(
         program_id: &ProgramId,
@@ -355,6 +357,8 @@ where
             .chain([(main_plan, num_vars)])
             .collect();
 
+        let fixed_root = prepared.fixed_root::<H>(heights.iter().map(|&(_, num_vars)| num_vars))?;
+
         let pool = trace_span!("fold_pool").in_scope(|| FoldPool::new(&heights, config))?;
 
         for (table, pooled) in chiplet_tables.iter_mut().zip(pool.tables()) {
@@ -364,21 +368,8 @@ where
         let main_layout = &pool.tables()[chiplet_tables.len()];
         let main_shape = prepared.main_shape.at(main_layout);
 
-        let mut rank_tables = Vec::with_capacity(1 + chiplet_tables.len());
-
-        rank_tables.push(RankTable {
-            specs: main_perm,
-            fixed: main_fixed,
-            height: TableHeight::Main(num_vars),
-        });
-
-        for table in &chiplet_tables {
-            rank_tables.push(RankTable {
-                specs: &table.def.permutation_checks,
-                fixed: table.def.pins(),
-                height: TableHeight::Chiplet(Some(table.shape.num_vars)),
-            });
-        }
+        let rank_tables =
+            prepared.rank_tables(num_vars, chiplet_tables.iter().map(|t| t.shape.num_vars));
 
         let clocks = trace_span!("rank_clocks").in_scope(|| rank_clocks(&rank_tables))?;
 
@@ -416,6 +407,10 @@ where
         // PHASE 2: CHIPLET HEADERS, THEN THE POOL ROOT
         // =========================================================
         Self::absorb_chiplet_headers(&chiplet_tables, transcript);
+
+        if let Some(root) = &fixed_root {
+            transcript.append_message(b"fixed_root", root.as_ref());
+        }
 
         transcript.append_message(b"trace_root", &proof.trace_root);
 
@@ -561,6 +556,7 @@ where
         let outcome = EvaluatorVerifier::<F, H>::verify(
             &trace_root,
             h_root.as_ref(),
+            fixed_root.as_ref(),
             &proof.eval_proof,
             transcript,
             ctx,
@@ -953,6 +949,8 @@ where
         transcript.append_u64(b"log_inv_rate", u64::from(config.code_rate.log_inv_rate()));
         transcript.append_u64(b"fold_arity_log", config.fold_arity_log as u64);
         transcript.append_u64(b"early_stop_vars", config.early_stop_vars as u64);
+        transcript.append_u64(b"merkle_arity_log", config.merkle_arity.log() as u64);
+        transcript.append_u64(b"fixed_tree", u64::from(config.fixed_tree));
         transcript.append_u64(b"outer_queries", config.outer_queries as u64);
         transcript.append_u64(b"main_row_bytes", main.plan.row_bytes() as u64);
         transcript.append_field_list(b"public_input", main.instance.public_inputs());
@@ -983,6 +981,7 @@ where
         let TableView {
             table,
             instance,
+            plan,
             statics,
             shape,
             clocks,
@@ -1185,6 +1184,12 @@ where
                 }));
             }
 
+            // The keyed root binds the overlay pin that built a
+            // fixed column; other pins on that column are checked
+            if shape.is_overlay() && plan.fixed_claim(*col_idx) {
+                continue;
+            }
+
             let expected = shapes.evaluate(shape);
 
             if current_row[*col_idx] != expected {
@@ -1271,7 +1276,10 @@ where
                         trace_width,
                         challenges,
                         &point,
-                        clocks,
+                        TableClocks {
+                            clocks,
+                            first_claim: plan.first_clock_claim(),
+                        },
                     )
                 };
 
@@ -1290,7 +1298,8 @@ where
                     .group(bus_specs)
                     .row_weight(lookup_bus_points, &point)?;
 
-                let terms = logup::ColumnTerms::at(&first, second.as_ref(), g, weight, current_row);
+                let terms =
+                    logup::ColumnTerms::at(&first, second.as_ref(), g, weight, trace_values);
 
                 let w = weights.next().ok_or(errors::Error::Protocol {
                     protocol: "LogUp",

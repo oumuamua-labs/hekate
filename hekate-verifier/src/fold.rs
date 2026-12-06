@@ -23,6 +23,7 @@ const MAX_COSET: usize = 1 << MAX_FOLD_ARITY_LOG;
 pub struct FoldClaims<'a, F, H: Hasher> {
     pub trace_root: &'a H::Digest,
     pub helper_root: Option<&'a H::Digest>,
+    pub fixed_root: Option<&'a H::Digest>,
     pub point: &'a [Flat<F>],
     pub masters: &'a [Flat<F>],
 }
@@ -201,7 +202,7 @@ where
         1 << (layout.num_vars() + layout.log_inv_rate() - a),
     )?;
 
-    let mut poly_trees = Vec::with_capacity(2);
+    let mut poly_trees = Vec::with_capacity(3);
     let mut round_trees = Vec::with_capacity(rounds - 1);
 
     for (tree, opening) in layout.trees().iter().zip(&proof.openings) {
@@ -211,6 +212,12 @@ where
                 *claims
                     .helper_root
                     .ok_or(malformed("helper tree without a root"))?,
+                Tag::PoolLeaf,
+            ),
+            TreeKind::Polys(PolyKind::Fixed) => (
+                *claims
+                    .fixed_root
+                    .ok_or(malformed("fixed tree without a root"))?,
                 Tag::PoolLeaf,
             ),
             TreeKind::Round(c) => (
@@ -223,7 +230,7 @@ where
             return Err(malformed("round tree leaves do not hold the fold field").into());
         }
 
-        let opened = open_tree::<F, H>(tree, opening, &root, tag, a, &queries)?;
+        let opened = open_tree::<F, H>(tree, opening, &root, tag, layout, &queries)?;
 
         match tree.kind {
             TreeKind::Polys(_) => poly_trees.push((tree, opened)),
@@ -332,14 +339,14 @@ fn open_tree<'p, F, H>(
     opening: &'p TreeOpening,
     root: &H::Digest,
     tag: Tag,
-    arity_log: usize,
+    layout: &FoldLayout,
     queries: &[usize],
 ) -> Result<OpenedTree<'p>, Rejection>
 where
     F: TowerField,
     H: Hasher,
 {
-    let shift = arity_log * (tree.open_round - 1);
+    let shift = layout.arity_log() * (tree.open_round - 1);
 
     let mut distinct: Vec<usize> = queries.iter().map(|&q| q >> shift).collect();
 
@@ -364,6 +371,7 @@ where
         queries.len(),
         &hashes,
         &opening.multiproof,
+        layout.merkle_arity(),
     );
 
     if !accepted {
