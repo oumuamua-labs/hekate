@@ -12,7 +12,7 @@ use hekate_core::ligero::{
 };
 use hekate_core::outer::OuterGeometry;
 use hekate_core::proofs::OuterOpening;
-use hekate_crypto::merkle::MerkleTree;
+use hekate_crypto::merkle::{MerkleArity, MerkleTree};
 use hekate_crypto::transcript::Transcript;
 use hekate_crypto::{DefaultHasher, Digest, Hasher};
 use hekate_math::{Block128, Block256, Flat, HardwareField, TowerField};
@@ -346,7 +346,7 @@ fn commit(
         leaves[c] = column_leaf::<K, H>(opened[i][rows.clone()].iter().map(|v| v.to_tower()));
     }
 
-    let tree = MerkleTree::<K, H>::new(&leaves);
+    let tree = MerkleTree::<K, H>::new(&leaves, MerkleArity::Two);
 
     let opening = Opening {
         columns: coins
