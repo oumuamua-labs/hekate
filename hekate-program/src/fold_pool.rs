@@ -60,16 +60,21 @@ pub struct PoolTable {
     /// The helper polynomial's index, if the table has `h`.
     pub helper: Option<usize>,
 
+    /// The fixed polynomial's index, if the
+    /// table commits pins or rank clocks there.
+    pub fixed: Option<usize>,
+
     units: Vec<Option<Placement>>,
 }
 
 impl PoolTable {
-    /// Returns the table's data polynomials:
-    /// the main, its pieces in block order, then its helper.
+    /// Returns the table's data polynomials: the main, its
+    /// pieces in block order, its helper, then its fixed one.
     pub fn polys(&self) -> impl Iterator<Item = usize> {
         iter::once(self.trace)
             .chain(self.pieces.clone())
             .chain(self.helper)
+            .chain(self.fixed)
     }
 }
 
@@ -99,6 +104,8 @@ impl FoldPool {
     /// Lays out every table's polynomials in one fold,
     /// in pool order; errors as [`FoldLayout::new`] does.
     pub fn new(tables: &[(&RingSwitchPlan, usize)], config: &Config) -> errors::Result<Self> {
+        config.check_fold()?;
+
         let log_inv_rate = config.code_rate.log_inv_rate() as usize;
 
         if let Some(&(_, num_vars)) = tables
@@ -135,21 +142,28 @@ impl FoldPool {
         let mut best = Arrangement::new(&plans, &heights, &whole, &geometry)?;
 
         let top = best.layout.num_vars();
+
         let natural: Vec<usize> = best
             .layout
             .polys()
             .iter()
             .map(|fold| fold.shape.vars())
             .collect();
-        let unsplit_helpers = best.helpers.clone();
+
+        let unsplit: Vec<usize> = best
+            .helpers
+            .iter()
+            .chain(&best.fixed)
+            .flatten()
+            .copied()
+            .collect();
 
         for cut in 1..=MAX_CUT {
             let Some(target) = top.checked_sub(cut) else {
                 break;
             };
 
-            let Some(runs) =
-                split_runs(&plans, &heights, &natural, &unsplit_helpers, target, config)
+            let Some(runs) = split_runs(&plans, &heights, &natural, &unsplit, target, config)
             else {
                 continue;
             };
@@ -170,6 +184,7 @@ impl FoldPool {
             runs,
             pieces,
             helpers,
+            fixed,
             ..
         } = best;
 
@@ -178,6 +193,7 @@ impl FoldPool {
 
         for (i, plan) in plans.iter().enumerate() {
             let helper_noise = helpers[i].map_or(0, |h| noise[h]);
+            let fixed_noise = fixed[i].map_or(0, |f| noise[f]);
             let trace_polys: Vec<usize> = iter::once(i).chain(pieces[i].clone()).collect();
 
             let mut trace_fills: Vec<Vec<usize>> = trace_polys
@@ -185,6 +201,7 @@ impl FoldPool {
                 .map(|&poly| vec![0usize; noise[poly] + runs[poly].1.len()])
                 .collect();
             let mut helper_fill = vec![0usize; helper_noise + plan.h_cols + plan.h_blinds];
+            let mut fixed_fill = vec![0usize; fixed_noise + plan.fixed_blocks()];
             let mut units = Vec::with_capacity(plan.num_units);
 
             for placement in plan.unit_blocks() {
@@ -193,8 +210,8 @@ impl FoldPool {
                     continue;
                 };
 
-                let (poly, block, fill) = match (kind, helpers[i]) {
-                    (PolyKind::Trace, _) => {
+                let (poly, block, fill) = match (kind, helpers[i], fixed[i]) {
+                    (PolyKind::Trace, _, _) => {
                         let Some(k) = trace_polys
                             .iter()
                             .position(|&poly| runs[poly].1.contains(&block))
@@ -213,16 +230,25 @@ impl FoldPool {
                             &mut trace_fills[k],
                         )
                     }
-                    (PolyKind::Helper, Some(helper)) => {
+                    (PolyKind::Helper, Some(helper), _) => {
                         (helper, helper_noise + block, &mut helper_fill)
                     }
-                    (PolyKind::Helper, None) => {
+                    (PolyKind::Helper, None, _) => {
                         return Err(Error::Protocol {
                             protocol: "fold_pool",
                             message: "helper unit without a helper polynomial",
                         });
                     }
-                    (PolyKind::Mask, _) => {
+                    (PolyKind::Fixed, _, Some(poly)) => {
+                        (poly, fixed_noise + block, &mut fixed_fill)
+                    }
+                    (PolyKind::Fixed, _, None) => {
+                        return Err(Error::Protocol {
+                            protocol: "fold_pool",
+                            message: "fixed unit without a fixed polynomial",
+                        });
+                    }
+                    (PolyKind::Mask, _, _) => {
                         return Err(Error::Protocol {
                             protocol: "fold_pool",
                             message: "table unit placed in a mask",
@@ -252,14 +278,16 @@ impl FoldPool {
             .zip(placed)
             .zip(pieces)
             .zip(helpers)
+            .zip(fixed)
             .enumerate()
             .map(
-                |(i, ((((plan, num_vars), units), pieces), helper))| PoolTable {
+                |(i, (((((plan, num_vars), units), pieces), helper), fixed))| PoolTable {
                     plan,
                     num_vars,
                     trace: i,
                     pieces,
                     helper,
+                    fixed,
                     units: units
                         .into_iter()
                         .map(|unit| {
@@ -481,6 +509,7 @@ struct Arrangement {
     runs: Vec<(usize, Range<usize>)>,
     pieces: Vec<Range<usize>>,
     helpers: Vec<Option<usize>>,
+    fixed: Vec<Option<usize>>,
 }
 
 impl Arrangement {
@@ -550,6 +579,20 @@ impl Arrangement {
             helpers.push(helper);
         }
 
+        let mut fixed = Vec::with_capacity(plans.len());
+        for (plan, &num_vars) in plans.iter().zip(heights) {
+            let poly = match plan.fixed_blocks() {
+                0 => None,
+                blocks => {
+                    polys.push((PolyKind::Fixed, num_vars, blocks, 0, fixed_cells(plan)));
+
+                    Some(polys.len() - 1)
+                }
+            };
+
+            fixed.push(poly);
+        }
+
         let shapes_with = |noise: &[usize]| -> Vec<PolyShape> {
             polys
                 .iter()
@@ -592,6 +635,7 @@ impl Arrangement {
             runs,
             pieces,
             helpers,
+            fixed,
         })
     }
 }
@@ -602,28 +646,47 @@ fn ceil_log2(n: usize) -> usize {
 }
 
 /// Returns the narrowest code field holding `plan`'s
-/// data columns, its blind columns left out.
+/// data columns, its blind and fixed columns left out.
 fn data_cells(plan: &RingSwitchPlan) -> CodeField {
-    plan.phys_rs[..plan.phys_rs.len() - plan.blind_cols]
-        .iter()
-        .map(|ct| match ct {
-            ColumnType::B64 => CodeField::B64,
-            ColumnType::B128 => CodeField::B128,
-            _ => CodeField::B32,
-        })
+    let data = plan.phys_rs.len() - plan.blind_cols;
+
+    (0..data)
+        .filter(|p| plan.fixed_columns().binary_search(p).is_err())
+        .map(|p| code_field(plan.phys_rs[p]))
         .max()
         .unwrap_or(CodeField::B32)
+}
+
+/// Returns the narrowest code field holding `plan`'s
+/// fixed columns, and GF(2^128) once it has a clock.
+fn fixed_cells(plan: &RingSwitchPlan) -> CodeField {
+    let clocks = plan.fixed_blocks() > plan.fixed_columns().len();
+
+    plan.fixed_columns()
+        .iter()
+        .map(|&p| code_field(plan.phys_rs[p]))
+        .chain(clocks.then_some(CodeField::B128))
+        .max()
+        .unwrap_or(CodeField::B32)
+}
+
+fn code_field(ct: ColumnType) -> CodeField {
+    match ct {
+        ColumnType::B64 => CodeField::B64,
+        ColumnType::B128 => CodeField::B128,
+        _ => CodeField::B32,
+    }
 }
 
 fn split_runs(
     plans: &[RingSwitchPlan],
     heights: &[usize],
     natural: &[usize],
-    helpers: &[Option<usize>],
+    unsplit: &[usize],
     target: usize,
     config: &Config,
 ) -> Option<Vec<Vec<Range<usize>>>> {
-    if helpers.iter().flatten().any(|&h| natural[h] > target) {
+    if unsplit.iter().any(|&poly| natural[poly] > target) {
         return None;
     }
 
@@ -684,7 +747,7 @@ fn committed_cells(layout: &FoldLayout) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expander::VirtualExpander;
+    use crate::expander::{FixedBlocks, VirtualExpander};
     use hekate_core::config::MAX_FOLD_ARITY_LOG;
     use hekate_core::trace::ColumnType;
     use hekate_math::{Block128, TowerField};
@@ -714,76 +777,87 @@ mod tests {
         }
     }
 
-    #[test]
-    fn block_weights_reproduce_batched_claims() {
+    fn check_batched_claims(plan: &RingSwitchPlan, config: &Config, seed: u128) {
         let num_vars = 4;
         let rows = 1 << num_vars;
 
-        for next_read in [[true; 3], [false; 3], [false, true, false]] {
-            let plan = RingSwitchPlan::new(&[ColumnType::B32; 3], None, 1, 2, &next_read).unwrap();
-            let pool = FoldPool::new(&[(&plan, num_vars)], &small(true)).unwrap();
-            let table = &pool.tables()[0];
+        let pool = FoldPool::new(&[(plan, num_vars)], config).unwrap();
+        let table = &pool.tables()[0];
 
-            let mut next = xorshift(0x94_0301);
-            let mut column = || -> Vec<Flat<F>> { (0..rows).map(|_| next()).collect() };
+        let mut next = xorshift(seed);
+        let mut column = || -> Vec<Flat<F>> { (0..rows).map(|_| next()).collect() };
 
-            let trace: Vec<Vec<Flat<F>>> = (0..plan.phys_rs.len()).map(|_| column()).collect();
-            let helper: Vec<Vec<Flat<F>>> =
-                (0..plan.h_cols + plan.h_blinds).map(|_| column()).collect();
+        let trace: Vec<Vec<Flat<F>>> = (0..plan.phys_rs.len()).map(|_| column()).collect();
+        let helper: Vec<Vec<Flat<F>>> =
+            (0..plan.h_cols + plan.h_blinds).map(|_| column()).collect();
+        let fixed: Vec<Vec<Flat<F>>> = (0..plan.fixed_blocks()).map(|_| column()).collect();
 
-            let point: Vec<Flat<F>> = (0..num_vars).map(|_| next()).collect();
-            let eta = next();
-            let rho: Vec<Flat<F>> = (0..pool.rho_vars()).map(|_| next()).collect();
-            let weights = pool.unit_weights(0, eta, &rho).unwrap();
+        let point: Vec<Flat<F>> = (0..num_vars).map(|_| next()).collect();
+        let eta = next();
+        let rho: Vec<Flat<F>> = (0..pool.rho_vars()).map(|_| next()).collect();
+        let weights = pool.unit_weights(0, eta, &rho).unwrap();
 
-            let eq = TensorProduct::new(point);
+        let eq = TensorProduct::new(point);
 
-            let omega = |x: usize, shifted: bool| match shifted {
-                true => {
-                    eq.evaluate_at_index(x)
-                        + weights.shift * eq.evaluate_at_index((x + rows - 1) % rows)
-                }
-                false => eq.evaluate_at_index(x),
-            };
-
-            let zero = Flat::from_raw(F::ZERO);
-
-            let claim = |f: &[Flat<F>], shifted: bool| {
-                (0..rows).fold(zero, |acc, x| acc + omega(x, shifted) * f[x])
-            };
-
-            let placements = table.plan.unit_blocks();
-
-            let mut target = zero;
-            for (u, placement) in placements.into_iter().enumerate() {
-                let Some((kind, block)) = placement else {
-                    continue;
-                };
-
-                let columns = match kind {
-                    PolyKind::Trace => &trace,
-                    PolyKind::Helper => &helper,
-                    PolyKind::Mask => unreachable!("a plan places no unit in a mask"),
-                };
-
-                target += weights.units[u] * claim(&columns[block], table.plan.units[u].next);
+        let omega = |x: usize, shifted: bool| match shifted {
+            true => {
+                eq.evaluate_at_index(x)
+                    + weights.shift * eq.evaluate_at_index((x + rows - 1) % rows)
             }
+            false => eq.evaluate_at_index(x),
+        };
 
-            let mut sum = zero;
-            for (poly, columns) in [(table.trace, &trace), (table.helper.unwrap(), &helper)] {
-                let noise = pool.noise_blocks(poly);
+        let zero = Flat::from_raw(F::ZERO);
 
-                for (class, class_weights) in pool.block_weights(0, poly, &weights) {
-                    for (block, &w) in class_weights.iter().enumerate() {
-                        match block.checked_sub(noise).and_then(|p| columns.get(p)) {
-                            Some(f) => sum += w * claim(f, class.next),
-                            None => assert_eq!(w, zero, "block {block} holds no unit"),
-                        }
+        let claim = |f: &[Flat<F>], shifted: bool| {
+            (0..rows).fold(zero, |acc, x| acc + omega(x, shifted) * f[x])
+        };
+
+        let mut target = zero;
+        for (u, placement) in table.plan.unit_blocks().into_iter().enumerate() {
+            let column = match placement {
+                None => continue,
+                Some((PolyKind::Trace, block)) => &trace[block],
+                Some((PolyKind::Helper, block)) => &helper[block],
+                Some((PolyKind::Fixed, block)) => &fixed[block],
+                Some((PolyKind::Mask, _)) => unreachable!("a plan places no unit in a mask"),
+            };
+
+            target += weights.units[u] * claim(column, table.plan.units[u].next);
+        }
+
+        let mut sum = zero;
+        for poly in table.polys() {
+            let noise = pool.noise_blocks(poly);
+
+            let column_of = |block: usize| {
+                let local = block.checked_sub(noise)?;
+
+                match pool.trace_run(poly) {
+                    Some((_, run)) => run.clone().nth(local).and_then(|b| trace.get(b)),
+                    None if table.fixed == Some(poly) => fixed.get(local),
+                    None => helper.get(local),
+                }
+            };
+
+            for (class, class_weights) in pool.block_weights(0, poly, &weights) {
+                for (block, &w) in class_weights.iter().enumerate() {
+                    match column_of(block) {
+                        Some(f) => sum += w * claim(f, class.next),
+                        None => assert_eq!(w, zero, "poly {poly} block {block} holds no unit"),
                     }
                 }
             }
+        }
 
-            assert_eq!(sum, target);
+        assert_eq!(sum, target);
+    }
+
+    #[test]
+    fn block_weights_reproduce_batched_claims() {
+        for next_read in [[true; 3], [false; 3], [false, true, false]] {
+            let plan = RingSwitchPlan::new(&[ColumnType::B32; 3], None, 1, 2, &next_read).unwrap();
+            check_batched_claims(&plan, &small(true), 0x94_0301);
         }
     }
 
@@ -993,80 +1067,32 @@ mod tests {
 
     #[test]
     fn split_table_block_weights_reproduce_batched_claims() {
-        let num_vars = 4;
-        let rows = 1 << num_vars;
-
         let next_read: Vec<bool> = (0..9).map(|c| c % 2 == 0).collect();
         let plan = RingSwitchPlan::new(&[ColumnType::B128; 9], None, 1, 2, &next_read).unwrap();
-        let pool = FoldPool::new(&[(&plan, num_vars)], &small(true)).unwrap();
+        let pool = FoldPool::new(&[(&plan, 4)], &small(true)).unwrap();
+
+        assert!(!pool.tables()[0].pieces.is_empty());
+
+        check_batched_claims(&plan, &small(true), 0x99_0301);
+    }
+
+    #[test]
+    fn fixed_block_weights_reproduce_batched_claims() {
+        let next_read = [true, false, true, false];
+        let fixed = FixedBlocks {
+            columns: vec![1, 2],
+            clocks: 2,
+        };
+
+        let plan = RingSwitchPlan::with_fixed(&[ColumnType::B32; 4], None, 0, 2, &next_read, fixed)
+            .unwrap();
+        let pool = FoldPool::new(&[(&plan, 4)], &small(false)).unwrap();
         let table = &pool.tables()[0];
 
-        assert!(!table.pieces.is_empty());
+        assert_eq!(pool.block_vars(table.fixed.unwrap()), 2);
+        assert_eq!(plan.trace_blocks(), 2);
 
-        let mut next = xorshift(0x99_0301);
-        let mut column = || -> Vec<Flat<F>> { (0..rows).map(|_| next()).collect() };
-
-        let trace: Vec<Vec<Flat<F>>> = (0..plan.phys_rs.len()).map(|_| column()).collect();
-        let helper: Vec<Vec<Flat<F>>> =
-            (0..plan.h_cols + plan.h_blinds).map(|_| column()).collect();
-
-        let point: Vec<Flat<F>> = (0..num_vars).map(|_| next()).collect();
-        let eta = next();
-        let rho: Vec<Flat<F>> = (0..pool.rho_vars()).map(|_| next()).collect();
-        let weights = pool.unit_weights(0, eta, &rho).unwrap();
-
-        let eq = TensorProduct::new(point);
-
-        let omega = |x: usize, shifted: bool| match shifted {
-            true => {
-                eq.evaluate_at_index(x)
-                    + weights.shift * eq.evaluate_at_index((x + rows - 1) % rows)
-            }
-            false => eq.evaluate_at_index(x),
-        };
-
-        let zero = Flat::from_raw(F::ZERO);
-
-        let claim = |f: &[Flat<F>], shifted: bool| {
-            (0..rows).fold(zero, |acc, x| acc + omega(x, shifted) * f[x])
-        };
-
-        let mut target = zero;
-        for (u, placement) in table.plan.unit_blocks().into_iter().enumerate() {
-            let column = match placement {
-                None => continue,
-                Some((PolyKind::Trace, block)) => &trace[block],
-                Some((PolyKind::Helper, block)) => &helper[block],
-                Some((PolyKind::Mask, _)) => unreachable!("a plan places no unit in a mask"),
-            };
-
-            target += weights.units[u] * claim(column, table.plan.units[u].next);
-        }
-
-        let mut sum = zero;
-        for poly in table.polys() {
-            let noise = pool.noise_blocks(poly);
-
-            let column_of = |block: usize| {
-                let local = block.checked_sub(noise)?;
-
-                match pool.trace_run(poly) {
-                    Some((_, run)) => run.clone().nth(local).and_then(|b| trace.get(b)),
-                    None => helper.get(local),
-                }
-            };
-
-            for (class, class_weights) in pool.block_weights(0, poly, &weights) {
-                for (block, &w) in class_weights.iter().enumerate() {
-                    match column_of(block) {
-                        Some(f) => sum += w * claim(f, class.next),
-                        None => assert_eq!(w, zero, "poly {poly} block {block} holds no unit"),
-                    }
-                }
-            }
-        }
-
-        assert_eq!(sum, target);
+        check_batched_claims(&plan, &small(false), 0x110_0701);
     }
 
     #[test]

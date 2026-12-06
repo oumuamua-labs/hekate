@@ -5,14 +5,15 @@
 use crate::chiplet::ChipletDef;
 use crate::constraint::{BoundaryConstraint, ConstraintAst, ConstraintExpr, ExprId};
 use crate::expander::{
-    ClaimBinding, EVAL_SUMCHECK_DEGREE, RING_BLIND_BITS, RingSwitchPlan, claim_weights, field_bits,
-    field_coeffs,
+    ClaimBinding, EVAL_SUMCHECK_DEGREE, FixedBlocks, RING_BLIND_BITS, RingSwitchPlan,
+    claim_weights, field_bits, field_coeffs,
 };
+use crate::fixed_tree::overlay_pins;
 use crate::fold_pool::{FoldPool, PoolTable};
 use crate::linearized::{self, RingGadget, linearized_coeffs};
 use crate::permutation::{
-    AlphaSchedule, BusColumn, BusFraction, BusGroup, PermutationCheckSpec, RankClock, bus_columns,
-    bus_draw_events, h_planes, plane_basis,
+    AlphaSchedule, BusColumn, BusFraction, BusGroup, PermutationCheckSpec, RankClock, Source,
+    TableClocks, bus_columns, bus_draw_events, h_planes, plane_basis,
 };
 use crate::predicate::{
     AffineRow, ClaimLayout, Form, LevelEntry, PredicateRows, Unknown, WireRole, compile,
@@ -1293,7 +1294,10 @@ where
                 trace_width,
                 challenges,
                 &point,
-                inputs.clocks,
+                TableClocks {
+                    clocks: inputs.clocks,
+                    first_claim: None,
+                },
             )
         };
 
@@ -1850,8 +1854,9 @@ pub fn linear_weights_of_rows<F: TraceCompatibleField>(
     Ok(LinearBatch::new(challenges, acc.weights, acc.target))
 }
 
-/// Builds a table's ring-switch plan with the `h` planes of `shape`
-/// and a next-row half for each unit the AST reads at the next row.
+/// Builds a table's ring-switch plan with the `h` planes of `shape`,
+/// a next-row half for each unit the AST reads at the next row and,
+/// under the fixed tree, its overlay pins and rank clocks fixed.
 pub fn table_plan<F: TowerField>(
     air: &impl Air<F>,
     statics: &TableStatics<'_, F>,
@@ -1860,12 +1865,35 @@ pub fn table_plan<F: TowerField>(
 ) -> errors::Result<RingSwitchPlan> {
     let entries = air.virtual_expander().map(|e| e.expansion_entries());
 
-    RingSwitchPlan::new(
+    let fixed = match config.fixed_tree {
+        false => FixedBlocks::default(),
+        true => {
+            let columns = overlay_pins(statics.fixed, air.virtual_expander())?
+                .into_iter()
+                .map(|(column, _)| column)
+                .collect();
+
+            let clocks = statics
+                .specs
+                .iter()
+                .filter(|(_, spec)| {
+                    spec.sources
+                        .iter()
+                        .any(|(source, _)| matches!(source, Source::EmitRank(_)))
+                })
+                .count();
+
+            FixedBlocks { columns, clocks }
+        }
+    };
+
+    RingSwitchPlan::with_fixed(
         air.column_layout(),
         entries.as_deref(),
         config.blind_units(),
         shape.h_columns(),
         &next_row_reads(statics.ast, shape.num_columns)?,
+        fixed,
     )
 }
 

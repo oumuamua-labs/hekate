@@ -20,7 +20,7 @@ use crate::chiplet::ChipletDef;
 use crate::constraint::builder::ConstraintSystem;
 use crate::constraint::{BoundaryConstraint, BoundaryTarget, ConstraintAst};
 use crate::digest::{self, ProgramId};
-use crate::expander::VirtualExpander;
+use crate::expander::{ColumnRead, VirtualExpander};
 use crate::outer::TableStatics;
 use crate::permutation::{
     PermutationCheckSpec, RankTable, Service, Source, TableHeight, validate_bus_set,
@@ -388,7 +388,10 @@ impl<F: TowerField + HardwareField> Circuit<F> {
         let whole = |virt: usize| match virt {
             v if v >= self.num_virtual => None,
             v if v >= flushed => Some(tail + (v - flushed)),
-            v => self.expander.whole_column(v),
+            v => match self.expander.column_read(v) {
+                Some(ColumnRead::Whole(column)) => Some(column),
+                Some(ColumnRead::Plane { .. }) | None => None,
+            },
         };
 
         let start = whole(cols.start)
