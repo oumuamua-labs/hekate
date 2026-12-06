@@ -273,7 +273,8 @@ where
     let claims_root_sz = enc_size(&outer.claims_root, cfg);
     let products_sz = enc_size(&outer.products, cfg);
     let aux_root_sz = enc_size(&outer.aux_root, cfg);
-    let int_sz = enc_size(&outer.interleaved, cfg);
+    let int_sz = enc_size(&outer.data_interleaved, cfg);
+    let mask_int_sz = enc_size(&outer.mask_interleaved, cfg);
     let lin_sz = enc_size(&outer.linear, cfg);
     let quad_sz = enc_size(&outer.quadratic, cfg);
 
@@ -293,6 +294,7 @@ where
     println!("    Product Levels:       {:>8} bytes", products_sz);
     println!("    AUX Root:             {:>8} bytes", aux_root_sz);
     println!("    Interleaved Response: {:>8} bytes", int_sz);
+    println!("    Mask Interleaved:     {:>8} bytes", mask_int_sz);
     println!("    Linear Response:      {:>8} bytes", lin_sz);
     println!("    Quadratic Response:   {:>8} bytes", quad_sz);
     println!("    Query Columns:        {:>8} bytes", columns_sz);

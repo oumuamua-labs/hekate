@@ -108,7 +108,7 @@ pub struct OuterOpening<F: TowerField> {
     pub multiproof: Multiproof,
 }
 
-/// The zk-Ligero segment after the base protocol: two roots, three test
+/// The zk-Ligero segment after the base protocol: two roots, four test
 /// responses, and the three oracles opened at the same query columns.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OuterProof<F: TowerField> {
@@ -121,7 +121,8 @@ pub struct OuterProof<F: TowerField> {
     pub products: Vec<ProductLevel<F>>,
 
     pub aux_root: Vec<u8>,
-    pub interleaved: Vec<F>,
+    pub data_interleaved: Vec<F>,
+    pub mask_interleaved: Vec<F>,
     pub linear: Vec<F>,
     pub quadratic: Vec<F>,
     pub pad_opening: OuterOpening<F>,

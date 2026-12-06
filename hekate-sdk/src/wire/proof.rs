@@ -150,7 +150,8 @@ fn serialize_outer<'a, F: TowerField>(
         fbb.create_vector(&blocks)
     };
 
-    let interleaved = field_vec(fbb, &outer.interleaved);
+    let data_interleaved = field_vec(fbb, &outer.data_interleaved);
+    let mask_interleaved = field_vec(fbb, &outer.mask_interleaved);
     let linear = field_vec(fbb, &outer.linear);
     let quadratic = field_vec(fbb, &outer.quadratic);
 
@@ -164,7 +165,8 @@ fn serialize_outer<'a, F: TowerField>(
             claims_root: Some(claims_root),
             products: Some(products),
             aux_root: Some(aux_root),
-            interleaved: Some(interleaved),
+            data_interleaved: Some(data_interleaved),
+            mask_interleaved: Some(mask_interleaved),
             linear: Some(linear),
             quadratic: Some(quadratic),
             pad_opening: Some(pad_opening),
@@ -382,7 +384,8 @@ fn deserialize_outer<F: TowerField>(fb: fb::OuterProof<'_>) -> Result<OuterProof
         claims_root,
         products,
         aux_root,
-        interleaved: deserialize_field_vec::<F>(fb.interleaved())?,
+        data_interleaved: deserialize_field_vec::<F>(fb.data_interleaved())?,
+        mask_interleaved: deserialize_field_vec::<F>(fb.mask_interleaved())?,
         linear: deserialize_field_vec::<F>(fb.linear())?,
         quadratic: deserialize_field_vec::<F>(fb.quadratic())?,
         pad_opening,

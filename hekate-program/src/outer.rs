@@ -494,7 +494,7 @@ impl OuterStatement {
 }
 
 /// Oracle row order: pad, claims, then the `Lhs`, `Rhs`
-/// and `Product` wire blocks, then the five mask rows.
+/// and `Product` wire blocks, then the four mask rows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OuterLayout {
     pub message_len: usize,
@@ -550,28 +550,28 @@ impl OuterLayout {
         self.pad_rows + self.claim_rows
     }
 
-    pub fn interleaved_mask(&self) -> usize {
+    pub fn data_blind(&self) -> usize {
         self.aux_first() + 3 * self.aux_rows
     }
 
     pub fn linear_mask(&self) -> usize {
-        self.interleaved_mask() + 1
-    }
-
-    pub fn linear_mask_hi(&self) -> usize {
-        self.interleaved_mask() + 2
+        self.data_blind() + 1
     }
 
     pub fn quadratic_mask(&self) -> usize {
-        self.interleaved_mask() + 3
+        self.data_blind() + 2
     }
 
-    pub fn quadratic_mask_hi(&self) -> usize {
-        self.interleaved_mask() + 4
+    pub fn masks(&self) -> [usize; 2] {
+        [self.linear_mask(), self.quadratic_mask()]
+    }
+
+    pub fn mask_blind(&self) -> usize {
+        self.data_blind() + 3
     }
 
     pub fn total_rows(&self) -> usize {
-        self.interleaved_mask() + OUTER_MASK_ROWS
+        self.data_blind() + OUTER_MASK_ROWS
     }
 
     pub fn hadamard_triples(&self) -> Vec<[usize; 3]> {
@@ -1774,10 +1774,9 @@ pub fn build_claim_rows<F: TowerField + HardwareField>(
     )
 }
 
-/// AUX oracle rows: the wire blocks and the five mask
-/// rows, `filler` on every message tail, then the
-/// zero-sum mask row's first `code_len - 1` cells and
-/// the messages of the interleaved and both high masks.
+/// AUX oracle rows: the wire blocks with `filler` on their message tails and
+/// the data blind's message, in the row code; then the linear, quadratic and
+/// blinding masks as their 2k values on `W_{log 2k}`, message domain first.
 pub fn build_aux_rows<F: TowerField + HardwareField>(
     layout: &OuterLayout,
     wires: &[[Flat<F>; 3]],
@@ -1787,6 +1786,7 @@ pub fn build_aux_rows<F: TowerField + HardwareField>(
     let first = layout.aux_first();
     let count = layout.total_rows() - first;
     let tail = code_len - layout.message_len;
+    let product = 2 * code_len;
 
     if wires.len() > layout.aux_rows * layout.message_len
         || filler.len() != aux_filler_len(layout, code_len)
@@ -1797,7 +1797,9 @@ pub fn build_aux_rows<F: TowerField + HardwareField>(
         });
     }
 
-    let mut rows = vec![vec![Flat::from_raw(F::ZERO); layout.domain_len]; count];
+    let zero = Flat::from_raw(F::ZERO);
+
+    let mut rows = vec![vec![zero; layout.domain_len]; count];
     for (mul, wire) in wires.iter().enumerate() {
         for role in [WireRole::Lhs, WireRole::Rhs, WireRole::Product] {
             let (r, c) = layout.slot(Unknown::Wire {
@@ -1809,52 +1811,43 @@ pub fn build_aux_rows<F: TowerField + HardwareField>(
         }
     }
 
-    let (tails, rest) = filler.split_at(count * tail);
+    let wire_rows = layout.data_blind() - first;
+    let (tails, rest) = filler.split_at(wire_rows * tail);
+
     for (row, fill) in rows.iter_mut().zip(tails.chunks_exact(tail)) {
         row[layout.message_len..code_len].copy_from_slice(fill);
     }
 
-    let (zero_sum_fill, rest) = rest.split_at(code_len - 1);
+    let (data_blind, rest) = rest.split_at(code_len);
+    rows[wire_rows][..code_len].copy_from_slice(data_blind);
 
-    let zero_sum = layout.linear_mask() - first;
+    let (linear, rest) = rest.split_at(product - 1);
+    let zero_sum = &mut rows[layout.linear_mask() - first];
 
-    let mut acc = Flat::from_raw(F::ZERO);
-    for (slot, &v) in rows[zero_sum][..code_len - 1].iter_mut().zip(zero_sum_fill) {
-        *slot = v;
-        acc += v;
-    }
+    zero_sum[..code_len - 1].copy_from_slice(&linear[..code_len - 1]);
+    zero_sum[code_len - 1] = linear[..code_len - 1].iter().fold(zero, |a, b| a + *b);
+    zero_sum[code_len..product].copy_from_slice(&linear[code_len - 1..]);
 
-    rows[zero_sum][code_len - 1] = acc;
+    let (quadratic, mask_blind) = rest.split_at(product - layout.message_len);
 
-    // The quadratic mask keeps its zero message; every
-    // other mask row is uniform over the whole message.
-    let uniform = [
-        layout.interleaved_mask(),
-        layout.linear_mask_hi(),
-        layout.quadratic_mask_hi(),
-    ];
-
-    for (row, fill) in uniform
-        .into_iter()
-        .zip(rest.chunks_exact(layout.message_len))
-    {
-        rows[row - first][..layout.message_len].copy_from_slice(fill);
-    }
+    rows[layout.quadratic_mask() - first][layout.message_len..product].copy_from_slice(quadratic);
+    rows[layout.mask_blind() - first][..product].copy_from_slice(mask_blind);
 
     Ok(rows)
 }
 
 pub fn aux_filler_len(layout: &OuterLayout, code_len: usize) -> usize {
-    let count = layout.total_rows() - layout.aux_first();
+    let wire_rows = layout.data_blind() - layout.aux_first();
+    let product = 2 * code_len;
 
-    count * (code_len - layout.message_len) + code_len - 1 + 3 * layout.message_len
+    wire_rows * (code_len - layout.message_len) + code_len + 3 * product - 1 - layout.message_len
 }
 
-/// Challenge count for `outer_r_lin`. The tensor
-/// batches the affine rows at `k / |F|`, not the
-/// `1 / |F|` of one challenge per row.
+/// Challenge count for `outer_r_lin`:
+/// a scale on every weight, then the tensor;
+/// together they batch the affine rows at `(⌈log2 rows⌉ + 1) / |F|`.
 pub fn linear_tensor_vars(rows: usize) -> usize {
-    rows.next_power_of_two().ilog2() as usize
+    rows.next_power_of_two().ilog2() as usize + 1
 }
 
 /// Weights and target of the linear test on
@@ -1872,7 +1865,7 @@ pub fn linear_weights<F: TraceCompatibleField>(
     if tensor.len() != linear_tensor_vars(rows) {
         return Err(errors::Error::Protocol {
             protocol: "outer",
-            message: "linear batch takes ceil(log2(affine rows)) challenges",
+            message: "linear batch takes ceil(log2(affine rows)) + 1 challenges",
         });
     }
 
@@ -1889,7 +1882,7 @@ pub fn linear_weights_of_rows<F: TraceCompatibleField>(
     if tensor.len() != linear_tensor_vars(rows.affine.len()) {
         return Err(errors::Error::Protocol {
             protocol: "outer",
-            message: "linear batch takes ceil(log2(affine rows)) challenges",
+            message: "linear batch takes ceil(log2(affine rows)) + 1 challenges",
         });
     }
 
@@ -2208,11 +2201,12 @@ fn stray_product() -> errors::Error {
 fn expand_batch_tensor<F: TowerField + HardwareField>(tensor: &[F], len: usize) -> Vec<Flat<F>> {
     let mut scales = vec![Flat::from_raw(F::ZERO); len];
 
-    if len == 0 {
-        return scales;
-    }
+    let (rho, tensor) = match tensor.split_first() {
+        Some(split) if len > 0 => split,
+        _ => return scales,
+    };
 
-    scales[0] = Flat::from_raw(F::ONE);
+    scales[0] = rho.to_hardware();
 
     for (j, &r) in tensor.iter().enumerate() {
         let half = 1usize << j;
@@ -3561,15 +3555,15 @@ mod tests {
                     role: WireRole::Product,
                 });
 
-                assert!((layout.aux_first()..layout.interleaved_mask()).contains(&r));
+                assert!((layout.aux_first()..layout.data_blind()).contains(&r));
             }
 
-            assert_eq!(layout.total_rows(), layout.quadratic_mask_hi() + 1);
+            assert_eq!(layout.total_rows(), layout.mask_blind() + 1);
         }
     }
 
     #[test]
-    fn every_mask_row_interleaved_test_reveals_is_uniform() {
+    fn mask_rows_hold_their_constraints() {
         let statement = OuterStatement {
             masked_scalars: 75,
             claims: 4_000,
@@ -3595,25 +3589,22 @@ mod tests {
         let rows = build_aux_rows(&layout, &triples, geom.code_len, &filler).unwrap();
 
         let zero = Flat::from_raw(F::ZERO);
+        let (k, l) = (geom.code_len, layout.message_len);
 
-        for mask in [
-            layout.interleaved_mask(),
-            layout.linear_mask_hi(),
-            layout.quadratic_mask_hi(),
-        ] {
-            assert!(
-                rows[mask - layout.aux_first()][..layout.message_len]
-                    .iter()
-                    .all(|v| *v != zero)
-            );
-        }
+        let row = |r: usize| &rows[r - layout.aux_first()];
 
-        let quadratic = layout.quadratic_mask() - layout.aux_first();
-        assert!(
-            rows[quadratic][..layout.message_len]
-                .iter()
-                .all(|v| *v == zero)
-        );
+        assert!(row(layout.data_blind())[..k].iter().all(|v| *v != zero));
+        assert!(row(layout.mask_blind())[..2 * k].iter().all(|v| *v != zero));
+
+        let linear = row(layout.linear_mask());
+
+        assert_eq!(linear[..k].iter().fold(zero, |a, b| a + *b), zero);
+        assert!(linear[k..2 * k].iter().all(|v| *v != zero));
+
+        let quadratic = row(layout.quadratic_mask());
+
+        assert!(quadratic[..l].iter().all(|v| *v == zero));
+        assert!(quadratic[l..2 * k].iter().all(|v| *v != zero));
 
         assert!(
             build_aux_rows(&layout, &triples, geom.code_len, &filler[1..]).is_err(),
@@ -3782,32 +3773,50 @@ mod tests {
 
     #[test]
     fn batch_tensor_is_product_over_set_bits() {
+        let rho = F::from(0x5a5a_a5a5_0f0f_f0f0u128);
         let a = F::from(0x1234_5678_9abc_def0u128);
         let b = F::from(0x0fed_cba9_8765_4321u128);
         let c = F::from(0xdead_beef_cafe_babeu128);
 
-        let (fa, fb, fc) = (a.to_hardware(), b.to_hardware(), c.to_hardware());
-        let one = Flat::from_raw(F::ONE);
+        let (fr, fa, fb, fc) = (
+            rho.to_hardware(),
+            a.to_hardware(),
+            b.to_hardware(),
+            c.to_hardware(),
+        );
 
-        assert_eq!(expand_batch_tensor::<F>(&[], 1), vec![one]);
-        assert_eq!(expand_batch_tensor(&[a], 2), vec![one, fa]);
-        assert_eq!(expand_batch_tensor(&[a, b], 4), vec![one, fa, fb, fa * fb]);
+        assert_eq!(expand_batch_tensor(&[rho], 1), vec![fr]);
+        assert_eq!(expand_batch_tensor(&[rho, a], 2), vec![fr, fr * fa]);
+        assert_eq!(
+            expand_batch_tensor(&[rho, a, b], 4),
+            vec![fr, fr * fa, fr * fb, fr * fa * fb]
+        );
 
         assert_eq!(
-            expand_batch_tensor(&[a, b, c], 8),
-            vec![one, fa, fb, fa * fb, fc, fa * fc, fb * fc, fa * fb * fc,],
+            expand_batch_tensor(&[rho, a, b, c], 8),
+            vec![
+                fr,
+                fr * fa,
+                fr * fb,
+                fr * fa * fb,
+                fr * fc,
+                fr * fa * fc,
+                fr * fb * fc,
+                fr * fa * fb * fc,
+            ],
         );
     }
 
     #[test]
     fn batch_tensor_truncates_below_power_of_two() {
+        let rho = F::from(0x5a5a_a5a5_0f0f_f0f0u128);
         let a = F::from(0x1234_5678_9abc_def0u128);
         let b = F::from(0x0fed_cba9_8765_4321u128);
 
-        let full = expand_batch_tensor(&[a, b], 4);
+        let full = expand_batch_tensor(&[rho, a, b], 4);
 
         for len in 1..=4 {
-            assert_eq!(expand_batch_tensor(&[a, b], len), full[..len]);
+            assert_eq!(expand_batch_tensor(&[rho, a, b], len), full[..len]);
         }
     }
 
@@ -4186,22 +4195,22 @@ mod tests {
 
         let elements = |geom: &OuterGeometry, statement: &OuterStatement| {
             let layout = OuterLayout::new(geom, statement).unwrap();
-            let responses = geom.code_len + 2 * (2 * geom.code_len);
+            let [data, mask, linear, quadratic] = [1, 2, 2, 2].map(|m| m * geom.code_len);
 
-            layout.total_rows() * queries + responses
+            layout.total_rows() * queries + data + mask + linear + quadratic
         };
 
         // Seven statements proven at 0.39 (fibonacci, AES-128, Keccak, SHA-256,
         // ML-DSA-65, RSA-2048, ML-KEM-768) as masked scalars without their claims,
         // claims and wires, each with the code length and rows the rule gives it.
         for (masked_scalars, claims, mul_wires, code_len, rows) in [
-            (466usize, 521usize, 289usize, 512usize, 12usize),
-            (1_400, 952, 743, 512, 21),
-            (63, 3_581, 3_458, 1_024, 23),
-            (151, 4_498, 1_337, 512, 31),
-            (1_739, 10_960, 8_801, 1_024, 54),
-            (236, 18_414, 13_297, 2_048, 40),
-            (1_279, 17_719, 12_823, 2_048, 37),
+            (466usize, 521usize, 289usize, 512usize, 11usize),
+            (1_400, 952, 743, 512, 20),
+            (63, 3_581, 3_458, 1_024, 22),
+            (151, 4_498, 1_337, 512, 30),
+            (1_739, 10_960, 8_801, 1_024, 53),
+            (236, 18_414, 13_297, 1_024, 75),
+            (1_279, 17_719, 12_823, 1_024, 72),
         ] {
             let statement = OuterStatement {
                 masked_scalars,

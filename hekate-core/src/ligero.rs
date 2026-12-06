@@ -18,25 +18,6 @@ use rayon::prelude::*;
 
 const MAX_LOG: u32 = 63;
 
-/// Mask of a product-code response: `low` covers
-/// degrees `< k`, `high` rides `vanisher` for the rest,
-/// `Z_k` at each position its consumer reads.
-pub struct ProductMask<'a, F> {
-    pub low: usize,
-    pub high: usize,
-    pub vanisher: &'a [Flat<F>],
-}
-
-impl<F: TowerField + HardwareField> ProductMask<'_, F> {
-    pub fn covers(&self, rows: usize) -> bool {
-        self.low < rows && self.high < rows
-    }
-
-    pub fn at(&self, position: usize, values: &[Flat<F>]) -> Flat<F> {
-        values[self.low] + self.vanisher[position] * values[self.high]
-    }
-}
-
 pub struct RowEncoder<F> {
     message: AdditiveFft<F>,
     code: AdditiveFft<F>,
@@ -129,6 +110,35 @@ impl<F: BinaryFieldExtras + HardwareField> RowEncoder<F> {
         Ok(())
     }
 
+    pub fn encode_product(&self, row: &mut [Flat<F>]) -> Result<()> {
+        if row.len() != self.domain_len {
+            return Err(Error::Protocol {
+                protocol: "ligero",
+                message: "row buffer must be domain_len long",
+            });
+        }
+
+        let product_len = 2 * self.code_len;
+
+        self.product
+            .inverse_scalar(&mut row[..product_len])
+            .map_err(|_| Error::Protocol {
+                protocol: "ligero",
+                message: "product interpolation rejected its length",
+            })?;
+
+        row[product_len..].fill(Flat::from_raw(F::ZERO));
+
+        self.code
+            .forward_coset_scalar(row, self.code_shift)
+            .map_err(|_| Error::Protocol {
+                protocol: "ligero",
+                message: "codeword evaluation rejected its length",
+            })?;
+
+        Ok(())
+    }
+
     /// Coset-domain values at sorted `columns`
     /// of `2^m` novel-basis coefficients.
     pub fn evaluate_at(&self, coeffs: &[Flat<F>], columns: &[usize]) -> Result<Vec<Flat<F>>> {
@@ -140,36 +150,6 @@ impl<F: BinaryFieldExtras + HardwareField> RowEncoder<F> {
         self.values_at(coeffs, columns, &mut scratch, &mut out)?;
 
         Ok(out)
-    }
-
-    /// `Z_k` at `columns`, as [`Self::message_vanisher`]
-    /// holds it: `σ^{log k}` of each column's point.
-    pub fn vanisher_at(&self, columns: &[usize]) -> Result<Vec<Flat<F>>> {
-        let log_k = self.code_len.trailing_zeros();
-
-        columns
-            .iter()
-            .map(|&col| {
-                let point = match col < self.domain_len {
-                    true => self.basis.point(col).ok(),
-                    false => None,
-                };
-
-                let Some(point) = point else {
-                    return Err(Error::Protocol {
-                        protocol: "ligero",
-                        message: "vanisher column outside the code domain",
-                    });
-                };
-
-                let mut z = self.code_shift + point;
-                for _ in 0..log_k {
-                    z = z * z + z;
-                }
-
-                Ok(z)
-            })
-            .collect()
     }
 
     /// Novel-basis coefficients
@@ -219,29 +199,6 @@ impl<F: BinaryFieldExtras + HardwareField> RowEncoder<F> {
         Ok(evals)
     }
 
-    /// `Z_k` on the code domain.
-    pub fn message_vanisher(&self) -> Result<Vec<Flat<F>>> {
-        let zero = Flat::from_raw(F::ZERO);
-        let mut buf = vec![zero; self.domain_len];
-
-        buf[self.code_len] = Flat::from_raw(F::ONE);
-
-        self.code
-            .forward_coset_scalar(&mut buf, self.code_shift)
-            .map_err(|_| Error::Protocol {
-                protocol: "ligero",
-                message: "vanisher evaluation rejected its length",
-            })?;
-
-        match self.message_evaluations(&buf)? {
-            Some(evals) if evals[..self.code_len].iter().all(|v| *v == zero) => Ok(buf),
-            _ => Err(Error::Protocol {
-                protocol: "ligero",
-                message: "novel basis element k does not vanish on the message domain",
-            }),
-        }
-    }
-
     pub fn message_evaluations(&self, values: &[Flat<F>]) -> Result<Option<Vec<Flat<F>>>> {
         if values.len() != self.domain_len {
             return Err(Error::Protocol {
@@ -261,8 +218,7 @@ impl<F: BinaryFieldExtras + HardwareField> RowEncoder<F> {
 
         let product_len = 2 * self.code_len;
 
-        // Products of two degree-<k rows and the mask
-        // term `Z_k · u` both sit in dimension 2k
+        // Products of two degree-<k rows and the 2k masks sit in dimension 2k
         if coeffs[product_len..]
             .iter()
             .any(|c| *c != Flat::from_raw(F::ZERO))
@@ -450,15 +406,18 @@ impl<F> OpenedWeights<F> {
     }
 }
 
-/// The response's degree bound is `coeffs.len()`.
+/// The response's degree bound is `bound`:
+/// `k` over the data rows, `2k` over the product masks.
 pub fn verify_interleaved<F: BinaryFieldExtras + HardwareField + TowerField>(
     encoder: &RowEncoder<F>,
     coeffs: &[Flat<F>],
-    r_int: &[Flat<F>],
-    mask: usize,
+    bound: usize,
+    weights: &[Flat<F>],
+    rows: &[usize],
+    blind: usize,
     opening: &Opening<F>,
 ) -> bool {
-    if coeffs.len() != encoder.code_len() {
+    if coeffs.len() != bound || weights.len() != rows.len() {
         return false;
     }
 
@@ -471,20 +430,13 @@ pub fn verify_interleaved<F: BinaryFieldExtras + HardwareField + TowerField>(
         .iter()
         .zip(&response)
         .all(|((_, values), &expected)| {
-            if mask >= values.len() || r_int.len() != values.len() - 1 {
+            if blind >= values.len() || rows.iter().any(|&r| r >= values.len()) {
                 return false;
             }
 
-            let mut acc = values[mask];
-            let mut next = 0;
-
-            for (r, v) in values.iter().enumerate() {
-                if r == mask {
-                    continue;
-                }
-
-                acc += r_int[next] * *v;
-                next += 1;
+            let mut acc = values[blind];
+            for (w, &r) in weights.iter().zip(rows) {
+                acc += *w * values[r];
             }
 
             acc == expected
@@ -496,12 +448,11 @@ pub fn verify_linear<F: BinaryFieldExtras + HardwareField + TowerField>(
     coeffs: &[Flat<F>],
     weights: &OpenedWeights<F>,
     rows_used: &[usize],
-    mask: &ProductMask<'_, F>,
+    mask: usize,
     target: Flat<F>,
     opening: &Opening<F>,
 ) -> bool {
     if coeffs.len() != 2 * encoder.code_len()
-        || mask.vanisher.len() != opening.columns.len()
         || weights.rows.len() != rows_used.len()
         || !weights.covers(opening)
     {
@@ -530,11 +481,11 @@ pub fn verify_linear<F: BinaryFieldExtras + HardwareField + TowerField>(
         .zip(&response)
         .enumerate()
         .all(|(i, ((_, values), &expected))| {
-            if !mask.covers(values.len()) || rows_used.iter().any(|&r| r >= values.len()) {
+            if mask >= values.len() || rows_used.iter().any(|&r| r >= values.len()) {
                 return false;
             }
 
-            let mut acc = mask.at(i, values);
+            let mut acc = values[mask];
             for (weight_row, &row) in weights.rows.iter().zip(rows_used) {
                 acc += weight_row[i] * values[row];
             }
@@ -548,14 +499,11 @@ pub fn verify_quadratic<F: BinaryFieldExtras + HardwareField + TowerField>(
     coeffs: &[Flat<F>],
     triples: &[[usize; 3]],
     r_quad: &[Flat<F>],
-    mask: &ProductMask<'_, F>,
+    mask: usize,
     message_len: usize,
     opening: &Opening<F>,
 ) -> bool {
-    if coeffs.len() != 2 * encoder.code_len()
-        || mask.vanisher.len() != opening.columns.len()
-        || r_quad.len() != triples.len()
-    {
+    if coeffs.len() != 2 * encoder.code_len() || r_quad.len() != triples.len() {
         return false;
     }
 
@@ -578,13 +526,12 @@ pub fn verify_quadratic<F: BinaryFieldExtras + HardwareField + TowerField>(
         .columns
         .iter()
         .zip(&response)
-        .enumerate()
-        .all(|(i, ((_, values), &expected))| {
-            if !mask.covers(values.len()) || triples.iter().flatten().any(|&r| r >= values.len()) {
+        .all(|((_, values), &expected)| {
+            if mask >= values.len() || triples.iter().flatten().any(|&r| r >= values.len()) {
                 return false;
             }
 
-            let mut acc = mask.at(i, values);
+            let mut acc = values[mask];
             for (t, [x, y, z]) in triples.iter().enumerate() {
                 acc += r_quad[t] * (values[*x] * values[*y] - values[*z]);
             }
@@ -732,18 +679,15 @@ mod tests {
         row
     }
 
-    /// Uniform message summing to zero over the code domain.
-    fn zero_sum_row(encoder: &RowEncoder<F>, geom: &OuterGeometry, salt: u128) -> Vec<Flat<F>> {
+    fn product_row(
+        encoder: &RowEncoder<F>,
+        geom: &OuterGeometry,
+        values: &[Flat<F>],
+    ) -> Vec<Flat<F>> {
         let mut row = vec![Flat::from_raw(F::ZERO); geom.domain_len];
-        let mut acc = Flat::from_raw(F::ZERO);
+        row[..values.len()].copy_from_slice(values);
 
-        for (i, slot) in row[..geom.code_len - 1].iter_mut().enumerate() {
-            *slot = mix(i as u128 + salt);
-            acc += *slot;
-        }
-
-        row[geom.code_len - 1] = acc;
-        encoder.encode(&mut row).unwrap();
+        encoder.encode_product(&mut row).unwrap();
 
         row
     }
@@ -799,35 +743,6 @@ mod tests {
         }
 
         rank
-    }
-
-    /// `Z` vanishes on the message subspace:
-    /// `low` is the response there.
-    fn split_product_code(
-        encoder: &RowEncoder<F>,
-        geom: &OuterGeometry,
-        vanisher: &[Flat<F>],
-        response: &[Flat<F>],
-    ) -> (Vec<Flat<F>>, Vec<Flat<F>>) {
-        let evals = encoder.message_evaluations(response).unwrap().unwrap();
-
-        let mut low = vec![Flat::from_raw(F::ZERO); geom.domain_len];
-        low[..geom.code_len].copy_from_slice(&evals[..geom.code_len]);
-
-        encoder.encode(&mut low).unwrap();
-
-        let quotient: Vec<Flat<F>> = (0..geom.domain_len)
-            .map(|c| (response[c] + low[c]) * vanisher[c].to_tower().invert().to_hardware())
-            .collect();
-
-        let high_evals = encoder.message_evaluations(&quotient).unwrap().unwrap();
-
-        let mut high = vec![Flat::from_raw(F::ZERO); geom.domain_len];
-        high[..geom.code_len].copy_from_slice(&high_evals[..geom.code_len]);
-
-        encoder.encode(&mut high).unwrap();
-
-        (low, high)
     }
 
     fn wire_form(encoder: &RowEncoder<F>, response: &[Flat<F>], len: usize) -> Vec<Flat<F>> {
@@ -1001,21 +916,81 @@ mod tests {
         let honest = interleaved_response(&rows, &coeffs, mask, geom.domain_len);
         let wire = wire_form(&encoder, &honest, geom.code_len);
         let opening = opening_at(&rows, &OPENED);
+        let k = geom.code_len;
 
-        assert!(verify_interleaved(&encoder, &wire, &coeffs, mask, &opening));
+        assert!(verify_interleaved(
+            &encoder,
+            &wire,
+            k,
+            &coeffs,
+            &[0, 1, 2],
+            mask,
+            &opening
+        ));
 
         let mut long = wire.clone();
         long.push(Flat::from_raw(F::ONE));
 
         assert!(!verify_interleaved(
-            &encoder, &long, &coeffs, mask, &opening
+            &encoder,
+            &long,
+            k,
+            &coeffs,
+            &[0, 1, 2],
+            mask,
+            &opening
         ));
 
         assert!(!verify_interleaved(
             &encoder,
             &wire[..wire.len() - 1],
+            k,
             &coeffs,
+            &[0, 1, 2],
             mask,
+            &opening
+        ));
+    }
+
+    #[test]
+    fn mask_interleaved_test_takes_degree_below_2k() {
+        let geom = geometry();
+        let encoder = RowEncoder::<F>::new(&geom).unwrap();
+        let k = geom.code_len;
+
+        let masks = [0, 1];
+        let blind = masks.len();
+
+        let rows: Vec<Vec<Flat<F>>> = (0..=blind)
+            .map(|r| {
+                let values: Vec<Flat<F>> =
+                    (0..2 * k).map(|c| mix((c + 3_000 * r) as u128)).collect();
+
+                product_row(&encoder, &geom, &values)
+            })
+            .collect();
+
+        let coeffs = [mix(12_001), mix(12_002)];
+        let response = interleaved_response(&rows, &coeffs, blind, geom.domain_len);
+        let opening = opening_at(&rows, &OPENED);
+
+        assert!(verify_interleaved(
+            &encoder,
+            &wire_form(&encoder, &response, 2 * k),
+            2 * k,
+            &coeffs,
+            &masks,
+            blind,
+            &opening
+        ));
+
+        assert!(!verify_interleaved(
+            &encoder,
+            &wire_form(&encoder, &response, k),
+            k,
+            &coeffs,
+            &masks,
+            blind,
             &opening
         ));
     }
@@ -1040,7 +1015,9 @@ mod tests {
         assert!(!verify_interleaved(
             &encoder,
             &wire_form(&encoder, &response, geom.code_len),
+            geom.code_len,
             &coeffs,
+            &[0, 1, 2],
             mask,
             &opening,
         ));
@@ -1050,7 +1027,7 @@ mod tests {
     fn linear_test_rejects_wrong_target() {
         let geom = geometry();
         let encoder = RowEncoder::<F>::new(&geom).unwrap();
-        let vanisher = encoder.message_vanisher().unwrap();
+        let k = geom.code_len;
 
         let data_msgs: Vec<Vec<Flat<F>>> = (0..2).map(|i| message(&geom, 300 * i + 11)).collect();
         let weight_msgs: Vec<Vec<Flat<F>>> = (0..2)
@@ -1078,8 +1055,12 @@ mod tests {
             })
             .collect();
 
-        rows.push(zero_sum_row(&encoder, &geom, 991));
-        rows.push(encoded(&encoder, &geom, 1_313));
+        let mut mask: Vec<Flat<F>> = (0..2 * k).map(|c| mix(c as u128 + 991)).collect();
+        mask[k - 1] = mask[..k - 1]
+            .iter()
+            .fold(Flat::from_raw(F::ZERO), |a, b| a + *b);
+
+        rows.push(product_row(&encoder, &geom, &mask));
 
         let weights: Vec<Vec<Flat<F>>> = weight_msgs
             .iter()
@@ -1094,17 +1075,11 @@ mod tests {
             .collect();
 
         let opened_weights = weights_at_columns(&encoder, &weight_msgs, &OPENED).unwrap();
-        let opened_vanisher = encoder.vanisher_at(&OPENED).unwrap();
-
-        let mask = ProductMask {
-            low: 2,
-            high: 3,
-            vanisher: &opened_vanisher,
-        };
+        let mask = 2;
 
         let response: Vec<Flat<F>> = (0..geom.domain_len)
             .map(|c| {
-                let mut acc = rows[2][c] + vanisher[c] * rows[3][c];
+                let mut acc = rows[mask][c];
                 for (w, u) in weights.iter().zip(&rows) {
                     acc += w[c] * u[c];
                 }
@@ -1122,7 +1097,7 @@ mod tests {
             &wire,
             &opened_weights,
             &rows_used,
-            &mask,
+            mask,
             target,
             &opening,
         ));
@@ -1132,7 +1107,7 @@ mod tests {
             &wire,
             &opened_weights,
             &rows_used,
-            &mask,
+            mask,
             target + Flat::from_raw(F::ONE),
             &opening,
         ));
@@ -1142,7 +1117,7 @@ mod tests {
     fn quadratic_test_rejects_broken_triple() {
         let geom = geometry();
         let encoder = RowEncoder::<F>::new(&geom).unwrap();
-        let vanisher = encoder.message_vanisher().unwrap();
+        let k = geom.code_len;
 
         let build = |break_triple: bool| -> (Vec<Vec<Flat<F>>>, Vec<Flat<F>>) {
             let x = message(&geom, 501);
@@ -1166,36 +1141,22 @@ mod tests {
                 })
                 .collect();
 
-            let mut low = vec![Flat::from_raw(F::ZERO); geom.domain_len];
-            for (c, slot) in low[geom.message_len..geom.code_len].iter_mut().enumerate() {
+            let mut mask = vec![Flat::from_raw(F::ZERO); 2 * k];
+            for (c, slot) in mask[geom.message_len..].iter_mut().enumerate() {
                 *slot = mix(c as u128 + 811);
             }
 
-            encoder.encode(&mut low).unwrap();
-
-            rows.push(low);
-            rows.push(encoded(&encoder, &geom, 907));
+            rows.push(product_row(&encoder, &geom, &mask));
 
             let r_quad = [mix(1_009)];
             let response: Vec<Flat<F>> = (0..geom.domain_len)
-                .map(|c| {
-                    let mut acc = rows[3][c] + vanisher[c] * rows[4][c];
-                    acc += r_quad[0] * (rows[0][c] * rows[1][c] - rows[2][c]);
-
-                    acc
-                })
+                .map(|c| rows[3][c] + r_quad[0] * (rows[0][c] * rows[1][c] - rows[2][c]))
                 .collect();
 
             (rows, response)
         };
 
-        let opened_vanisher = encoder.vanisher_at(&OPENED).unwrap();
-
-        let mask = ProductMask {
-            low: 3,
-            high: 4,
-            vanisher: &opened_vanisher,
-        };
+        let mask = 3;
 
         let triples = [[0usize, 1, 2]];
         let r_quad = [mix(1_009)];
@@ -1204,10 +1165,10 @@ mod tests {
 
         assert!(verify_quadratic(
             &encoder,
-            &wire_form(&encoder, &response, 2 * geom.code_len),
+            &wire_form(&encoder, &response, 2 * k),
             &triples,
             &r_quad,
-            &mask,
+            mask,
             geom.message_len,
             &opening_at(&rows, &OPENED),
         ));
@@ -1216,10 +1177,10 @@ mod tests {
 
         assert!(!verify_quadratic(
             &encoder,
-            &wire_form(&encoder, &response, 2 * geom.code_len),
+            &wire_form(&encoder, &response, 2 * k),
             &triples,
             &r_quad,
-            &mask,
+            mask,
             geom.message_len,
             &opening_at(&rows, &OPENED),
         ));
@@ -1255,31 +1216,24 @@ mod tests {
         }
     }
 
-    /// Injective on `RS[n,k]^2`, hence onto all the
-    /// product code: the mask reaches the high half.
+    /// The masks' constraints live on these 2k values:
+    /// encoding must give them back on `W_{log 2k}`.
     #[test]
-    fn product_code_split_is_unique() {
-        let geom = geometry();
-        let encoder = RowEncoder::<F>::new(&geom).unwrap();
-        let vanisher = encoder.message_vanisher().unwrap();
-
-        assert!(vanisher.iter().all(|v| *v != Flat::from_raw(F::ZERO)));
-
-        let zero = vec![Flat::from_raw(F::ZERO); geom.domain_len];
-        let low = encoded(&encoder, &geom, 4_201);
-        let high = encoded(&encoder, &geom, 9_907);
-
-        for (a, b) in [(&low, &high), (&low, &zero), (&zero, &high)] {
-            let response: Vec<Flat<F>> = (0..geom.domain_len)
-                .map(|c| a[c] + vanisher[c] * b[c])
+    fn product_row_keeps_its_values() {
+        for geom in geometries() {
+            let encoder = RowEncoder::<F>::new(&geom).unwrap();
+            let values: Vec<Flat<F>> = (0..2 * geom.code_len)
+                .map(|c| mix(c as u128 + 4_201))
                 .collect();
 
-            assert!(encoder.message_evaluations(&response).unwrap().is_some());
+            let row = product_row(&encoder, &geom, &values);
 
-            let (split_low, split_high) = split_product_code(&encoder, &geom, &vanisher, &response);
-
-            assert_eq!(&split_low, a);
-            assert_eq!(&split_high, b);
+            assert_eq!(
+                encoder.message_evaluations(&row).unwrap().unwrap(),
+                values,
+                "n {}",
+                geom.domain_len
+            );
         }
     }
 
@@ -1347,22 +1301,6 @@ mod tests {
     }
 
     #[test]
-    fn vanisher_at_matches_message_vanisher() {
-        for geom in geometries() {
-            let encoder = RowEncoder::<F>::new(&geom).unwrap();
-
-            let all: Vec<usize> = (0..geom.domain_len).collect();
-
-            assert_eq!(
-                encoder.vanisher_at(&all).unwrap(),
-                encoder.message_vanisher().unwrap(),
-                "n {}",
-                geom.domain_len
-            );
-        }
-    }
-
-    #[test]
     fn evaluation_rejects_unsorted_or_outside_columns() {
         let geom = geometry();
         let encoder = RowEncoder::<F>::new(&geom).unwrap();
@@ -1370,7 +1308,6 @@ mod tests {
 
         assert!(encoder.evaluate_at(&coeffs, &[9, 1]).is_err());
         assert!(encoder.evaluate_at(&coeffs, &[1, geom.domain_len]).is_err());
-        assert!(encoder.vanisher_at(&[geom.domain_len]).is_err());
         assert!(weights_at_columns(&encoder, core::slice::from_ref(&coeffs), &[40, 9]).is_err());
     }
 

@@ -416,12 +416,21 @@ fn outer_segment_fields_are_bound() {
     let opening = Err(Rejection::Outer(OuterStage::Opening));
 
     let mut mutant = proof.clone();
-    bump(&mut mutant.outer.as_mut().unwrap().interleaved[0]);
+    bump(&mut mutant.outer.as_mut().unwrap().data_interleaved[0]);
 
     assert_eq!(
         verdict(b"Tamper_Ram", &air, &instance, &mutant),
         coverage,
         "interleaved"
+    );
+
+    let mut mutant = proof.clone();
+    bump(&mut mutant.outer.as_mut().unwrap().mask_interleaved[0]);
+
+    assert_eq!(
+        verdict(b"Tamper_Ram", &air, &instance, &mutant),
+        coverage,
+        "mask interleaved"
     );
 
     let mut mutant = proof.clone();

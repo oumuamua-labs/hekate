@@ -1774,12 +1774,13 @@ pub mod hekate {
             pub const VT_CLAIMS_ROOT: ::flatbuffers::VOffsetT = 4;
             pub const VT_PRODUCTS: ::flatbuffers::VOffsetT = 6;
             pub const VT_AUX_ROOT: ::flatbuffers::VOffsetT = 8;
-            pub const VT_INTERLEAVED: ::flatbuffers::VOffsetT = 10;
-            pub const VT_LINEAR: ::flatbuffers::VOffsetT = 12;
-            pub const VT_QUADRATIC: ::flatbuffers::VOffsetT = 14;
-            pub const VT_PAD_OPENING: ::flatbuffers::VOffsetT = 16;
-            pub const VT_CLAIMS_OPENING: ::flatbuffers::VOffsetT = 18;
-            pub const VT_AUX_OPENING: ::flatbuffers::VOffsetT = 20;
+            pub const VT_DATA_INTERLEAVED: ::flatbuffers::VOffsetT = 10;
+            pub const VT_MASK_INTERLEAVED: ::flatbuffers::VOffsetT = 12;
+            pub const VT_LINEAR: ::flatbuffers::VOffsetT = 14;
+            pub const VT_QUADRATIC: ::flatbuffers::VOffsetT = 16;
+            pub const VT_PAD_OPENING: ::flatbuffers::VOffsetT = 18;
+            pub const VT_CLAIMS_OPENING: ::flatbuffers::VOffsetT = 20;
+            pub const VT_AUX_OPENING: ::flatbuffers::VOffsetT = 22;
 
             #[inline]
             pub unsafe fn init_from_table(table: ::flatbuffers::Table<'a>) -> Self {
@@ -1811,8 +1812,11 @@ pub mod hekate {
                 if let Some(x) = args.linear {
                     builder.add_linear(x);
                 }
-                if let Some(x) = args.interleaved {
-                    builder.add_interleaved(x);
+                if let Some(x) = args.mask_interleaved {
+                    builder.add_mask_interleaved(x);
+                }
+                if let Some(x) = args.data_interleaved {
+                    builder.add_data_interleaved(x);
                 }
                 if let Some(x) = args.aux_root {
                     builder.add_aux_root(x);
@@ -1867,14 +1871,27 @@ pub mod hekate {
                 }
             }
             #[inline]
-            pub fn interleaved(&self) -> Option<::flatbuffers::Vector<'a, Block256>> {
+            pub fn data_interleaved(&self) -> Option<::flatbuffers::Vector<'a, Block256>> {
                 // Safety:
                 // Created from valid Table for this object
                 // which contains a valid value in this slot
                 unsafe {
                     self._tab
                         .get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, Block256>>>(
-                            OuterProof::VT_INTERLEAVED,
+                            OuterProof::VT_DATA_INTERLEAVED,
+                            None,
+                        )
+                }
+            }
+            #[inline]
+            pub fn mask_interleaved(&self) -> Option<::flatbuffers::Vector<'a, Block256>> {
+                // Safety:
+                // Created from valid Table for this object
+                // which contains a valid value in this slot
+                unsafe {
+                    self._tab
+                        .get::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'a, Block256>>>(
+                            OuterProof::VT_MASK_INTERLEAVED,
                             None,
                         )
                 }
@@ -1956,7 +1973,8 @@ pub mod hekate {
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, u8>>>("claims_root", Self::VT_CLAIMS_ROOT, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, ::flatbuffers::ForwardsUOffset<ProductLevel>>>>("products", Self::VT_PRODUCTS, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, u8>>>("aux_root", Self::VT_AUX_ROOT, false)?
-     .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, Block256>>>("interleaved", Self::VT_INTERLEAVED, false)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, Block256>>>("data_interleaved", Self::VT_DATA_INTERLEAVED, false)?
+     .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, Block256>>>("mask_interleaved", Self::VT_MASK_INTERLEAVED, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, Block256>>>("linear", Self::VT_LINEAR, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<::flatbuffers::Vector<'_, Block256>>>("quadratic", Self::VT_QUADRATIC, false)?
      .visit_field::<::flatbuffers::ForwardsUOffset<OuterOpening>>("pad_opening", Self::VT_PAD_OPENING, false)?
@@ -1974,7 +1992,10 @@ pub mod hekate {
                 >,
             >,
             pub aux_root: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, u8>>>,
-            pub interleaved: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, Block256>>>,
+            pub data_interleaved:
+                Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, Block256>>>,
+            pub mask_interleaved:
+                Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, Block256>>>,
             pub linear: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, Block256>>>,
             pub quadratic: Option<::flatbuffers::WIPOffset<::flatbuffers::Vector<'a, Block256>>>,
             pub pad_opening: Option<::flatbuffers::WIPOffset<OuterOpening<'a>>>,
@@ -1988,7 +2009,8 @@ pub mod hekate {
                     claims_root: None,
                     products: None,
                     aux_root: None,
-                    interleaved: None,
+                    data_interleaved: None,
+                    mask_interleaved: None,
                     linear: None,
                     quadratic: None,
                     pad_opening: None,
@@ -2036,13 +2058,23 @@ pub mod hekate {
                 );
             }
             #[inline]
-            pub fn add_interleaved(
+            pub fn add_data_interleaved(
                 &mut self,
-                interleaved: ::flatbuffers::WIPOffset<::flatbuffers::Vector<'b, Block256>>,
+                data_interleaved: ::flatbuffers::WIPOffset<::flatbuffers::Vector<'b, Block256>>,
             ) {
                 self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(
-                    OuterProof::VT_INTERLEAVED,
-                    interleaved,
+                    OuterProof::VT_DATA_INTERLEAVED,
+                    data_interleaved,
+                );
+            }
+            #[inline]
+            pub fn add_mask_interleaved(
+                &mut self,
+                mask_interleaved: ::flatbuffers::WIPOffset<::flatbuffers::Vector<'b, Block256>>,
+            ) {
+                self.fbb_.push_slot_always::<::flatbuffers::WIPOffset<_>>(
+                    OuterProof::VT_MASK_INTERLEAVED,
+                    mask_interleaved,
                 );
             }
             #[inline]
@@ -2119,7 +2151,8 @@ pub mod hekate {
                 ds.field("claims_root", &self.claims_root());
                 ds.field("products", &self.products());
                 ds.field("aux_root", &self.aux_root());
-                ds.field("interleaved", &self.interleaved());
+                ds.field("data_interleaved", &self.data_interleaved());
+                ds.field("mask_interleaved", &self.mask_interleaved());
                 ds.field("linear", &self.linear());
                 ds.field("quadratic", &self.quadratic());
                 ds.field("pad_opening", &self.pad_opening());

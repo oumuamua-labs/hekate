@@ -11,9 +11,9 @@ use zeroize::Zeroize;
 #[cfg(feature = "secure-memory")]
 use zeroize::ZeroizeOnDrop;
 
-/// Interleaved, then a low/high pair per product-code test:
-/// zero-sum linear, zero-vector quadratic (Ligero 2017 Fig 8-11).
-pub const OUTER_MASK_ROWS: usize = 5;
+/// The data blind in the row code, then in `RS[n, 2k]` the linear (zero sum),
+/// quadratic (zero on the data) and the masks' blinding row.
+pub const OUTER_MASK_ROWS: usize = 4;
 
 /// Wires `x`, `y`, `z` of one Hadamard row.
 pub const OUTER_WIRES_PER_MUL: usize = 3;
@@ -22,8 +22,8 @@ pub const OUTER_WIRES_PER_MUL: usize = 3;
 const MAX_OUTER_DOMAIN_LOG2: u32 = 24;
 
 /// Response coefficients of one proof in code lengths, `k` for the
-/// interleaved test and `2k` each for the linear and the quadratic one.
-const RESPONSE_CODE_LENS: usize = 5;
+/// interleaved test and `2k` each for the masks', linear and quadratic one.
+const RESPONSE_CODE_LENS: usize = 7;
 
 /// Ligero notation:
 /// `message_len` = l, `code_len` = k,
@@ -198,8 +198,8 @@ impl Config {
     }
 
     /// Query term only; pair with [`Config::outer_field_term_bits`].
-    /// Ligero journal Lemmas 4.6 and 4.10: at `e = (n - 2k) / 2`
-    /// interleaved `(n - e) / n` meets quadratic `(e + 2k) / n`.
+    /// Ligero journal Lemma 4.6 over the masks' `RS[n, 2k]`:
+    /// at `e = (n - 2k) / 2` interleaved `(n - e) / n`.
     pub fn outer_security_bits(&self, field_bits: usize, geom: &OuterGeometry) -> usize {
         let n = geom.domain_len as u128;
         let k = geom.code_len as u128;
@@ -210,9 +210,11 @@ impl Config {
         bits.min(field_bits)
     }
 
-    /// Ligero journal Lemma 4.6's additive term `n / |F|`, in bits.
+    /// Field terms in bits, summed under `4n / |F|`: `n / |F|` per data
+    /// or mask test (BCI+20 Thm 1.6), both tests' error columns under
+    /// `n / |F|`, `1 / |F|` the quadratic, `(⌈log2 rows⌉ + 1) / |F|` linear.
     pub fn outer_field_term_bits(&self, field_bits: usize, geom: &OuterGeometry) -> usize {
-        field_bits.saturating_sub(geom.domain_len.next_power_of_two().ilog2() as usize)
+        field_bits.saturating_sub(geom.domain_len.next_power_of_two().ilog2() as usize + 2)
     }
 
     pub fn check_outer_security(
@@ -400,7 +402,7 @@ mod tests {
     }
 
     /// `MAX_OUTER_DOMAIN_LOG2` binds before the field term: at the
-    /// largest domain `256 - 24 = 232` still clears `MIN_PRODUCTION_BITS`.
+    /// largest domain `256 - 26 = 230` still clears `MIN_PRODUCTION_BITS`.
     #[test]
     fn domain_cap_bounds_outer_statement() {
         let cfg = Config::prod();
@@ -410,6 +412,7 @@ mod tests {
         let past_cap = cfg.outer_geom(2_000, 10_000, 1 << 36, FIELD_BITS);
 
         assert_eq!(largest.domain_len.ilog2(), MAX_OUTER_DOMAIN_LOG2);
+        assert_eq!(cfg.outer_field_term_bits(FIELD_BITS, &largest), 230);
         assert!(cfg.outer_field_term_bits(FIELD_BITS, &largest) > MIN_PRODUCTION_BITS);
         assert!(past_cap.is_err());
     }
@@ -446,9 +449,9 @@ mod tests {
             ..Config::dev()
         };
 
-        assert_eq!(cfg.outer_proof_elements(8, 9, 9, 9), 120);
-        assert_eq!(cfg.outer_proof_elements(16, 9, 9, 9), 120);
-        assert_eq!(cfg.outer_geom(9, 9, 9, FIELD_BITS).unwrap().code_len, 8);
+        assert_eq!(cfg.outer_proof_elements(8, 16, 16, 9), 156);
+        assert_eq!(cfg.outer_proof_elements(16, 16, 16, 9), 156);
+        assert_eq!(cfg.outer_geom(16, 16, 9, FIELD_BITS).unwrap().code_len, 8);
     }
 
     #[test]

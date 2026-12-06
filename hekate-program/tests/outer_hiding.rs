@@ -2,13 +2,13 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Each outer response is uniform on its constrained
-//! set, hence independent of the committed rows.
+//! Each outer response is uniform on its constrained set, and openings
+//! with responses together are independent of the committed rows.
 
 use hekate_core::config::Config;
 use hekate_core::ligero::{
-    Opening, ProductMask, RowEncoder, column_leaf, verify_interleaved, verify_linear,
-    verify_opening, verify_quadratic, weights_at_columns,
+    Opening, RowEncoder, column_leaf, verify_interleaved, verify_linear, verify_opening,
+    verify_quadratic, weights_at_columns,
 };
 use hekate_core::outer::OuterGeometry;
 use hekate_core::proofs::OuterOpening;
@@ -32,14 +32,14 @@ struct Outer {
     geom: OuterGeometry,
     layout: OuterLayout,
     encoder: RowEncoder<K>,
-    vanisher: Vec<Flat<K>>,
 }
 
 /// Everything the verifier holds before it
 /// reads the outer segment, coins included.
 struct Coins {
     columns: Vec<usize>,
-    interleaved: Vec<Flat<K>>,
+    data: Vec<Flat<K>>,
+    masks: Vec<Flat<K>>,
     messages: Vec<Vec<Flat<K>>>,
     weights: Vec<Vec<Flat<K>>>,
     rows_used: Vec<usize>,
@@ -55,7 +55,8 @@ struct View {
     pad: OuterOpening<K>,
     claims: OuterOpening<K>,
     aux: OuterOpening<K>,
-    interleaved: Vec<Flat<K>>,
+    data_interleaved: Vec<Flat<K>>,
+    mask_interleaved: Vec<Flat<K>>,
     linear: Vec<Flat<K>>,
     quadratic: Vec<Flat<K>>,
 }
@@ -111,13 +112,11 @@ fn outer(mul_wires: usize) -> Outer {
 
     let layout = OuterLayout::new(&geom, &statement).unwrap();
     let encoder = RowEncoder::<K>::new(&geom).unwrap();
-    let vanisher = encoder.message_vanisher().unwrap();
 
     Outer {
         geom,
         layout,
         encoder,
-        vanisher,
     }
 }
 
@@ -127,12 +126,7 @@ fn mask_images(
     outer: &Outer,
     mask: impl Fn(&[Vec<Flat<K>>], usize) -> Flat<K>,
 ) -> Vec<Vec<Flat<K>>> {
-    let Outer {
-        geom,
-        layout,
-        encoder,
-        ..
-    } = outer;
+    let Outer { geom, layout, .. } = outer;
 
     let len = aux_filler_len(layout, geom.code_len);
 
@@ -142,9 +136,7 @@ fn mask_images(
             filler[j] = Flat::from_raw(K::ONE);
 
             let mut rows = build_aux_rows(layout, &[], geom.code_len, &filler).unwrap();
-            for row in rows.iter_mut() {
-                encoder.encode(row).unwrap();
-            }
+            encode_rows(outer, layout.aux_first(), &mut rows);
 
             (0..geom.domain_len).map(|c| mask(&rows, c)).collect()
         })
@@ -153,29 +145,16 @@ fn mask_images(
 
 /// The space every response lives in.
 fn product_code_basis(outer: &Outer) -> Vec<Vec<Flat<K>>> {
-    let Outer {
-        geom,
-        encoder,
-        vanisher,
-        ..
-    } = outer;
+    let product = 2 * outer.geom.code_len;
 
-    let unit = |i: usize| {
-        let mut row = vec![zero(); geom.domain_len];
-        row[i] = Flat::from_raw(K::ONE);
-        encoder.encode(&mut row).unwrap();
+    (0..product)
+        .map(|i| {
+            let mut values = vec![zero(); product];
+            values[i] = Flat::from_raw(K::ONE);
 
-        row
-    };
-
-    let low = (0..geom.code_len).map(unit);
-    let high = (0..geom.code_len).map(|i| {
-        let row = unit(i);
-
-        (0..geom.domain_len).map(|c| vanisher[c] * row[c]).collect()
-    });
-
-    low.chain(high).collect()
+            product_row(outer, &values)
+        })
+        .collect()
 }
 
 fn rnd(state: &mut u128) -> Flat<K> {
@@ -191,10 +170,6 @@ fn step(state: &mut u128) -> u128 {
     *state ^= *state << 17;
 
     *state
-}
-
-fn inv(v: Flat<K>) -> Flat<K> {
-    v.to_tower().invert().to_hardware()
 }
 
 fn wire_form(outer: &Outer, response: &[Flat<K>], len: usize) -> Vec<Flat<K>> {
@@ -252,15 +227,17 @@ fn coins(outer: &Outer, state: &mut u128) -> Coins {
     let weights: Vec<Vec<Flat<K>>> = messages.iter().map(|m| codeword(outer, m)).collect();
 
     let triples = layout.hadamard_triples();
-    let interleaved: Vec<Flat<K>> = (0..layout.total_rows() - 1).map(|_| rnd(state)).collect();
+    let data: Vec<Flat<K>> = (0..layout.data_blind()).map(|_| rnd(state)).collect();
+    let masks: Vec<Flat<K>> = layout.masks().iter().map(|_| rnd(state)).collect();
     let target = rnd(state);
     let quadratic: Vec<Flat<K>> = triples.iter().map(|_| rnd(state)).collect();
 
-    assert!(interleaved.iter().chain(&quadratic).any(|v| *v != zero()));
+    assert!(data.iter().chain(&quadratic).any(|v| *v != zero()));
 
     Coins {
         columns,
-        interleaved,
+        data,
+        masks,
         messages,
         weights,
         rows_used,
@@ -285,38 +262,46 @@ fn uniform_codeword(outer: &Outer, state: &mut u128) -> Vec<Flat<K>> {
     codeword(outer, &message)
 }
 
-fn product(outer: &Outer, low: &[Flat<K>], high: &[Flat<K>]) -> Vec<Flat<K>> {
-    (0..outer.geom.domain_len)
-        .map(|c| low[c] + outer.vanisher[c] * high[c])
-        .collect()
+fn product_row(outer: &Outer, values: &[Flat<K>]) -> Vec<Flat<K>> {
+    let mut row = vec![zero(); outer.geom.domain_len];
+    row[..values.len()].copy_from_slice(values);
+
+    outer.encoder.encode_product(&mut row).unwrap();
+
+    row
+}
+
+fn uniform_product(outer: &Outer, state: &mut u128) -> Vec<Flat<K>> {
+    let values: Vec<Flat<K>> = (0..2 * outer.geom.code_len).map(|_| rnd(state)).collect();
+
+    product_row(outer, &values)
+}
+
+fn encode_rows(outer: &Outer, first: usize, rows: &mut [Vec<Flat<K>>]) {
+    for (i, row) in rows.iter_mut().enumerate() {
+        match first + i >= outer.layout.linear_mask() {
+            true => outer.encoder.encode_product(row).unwrap(),
+            false => outer.encoder.encode(row).unwrap(),
+        }
+    }
 }
 
 /// Uniform on `{deg < 2k, sum on message = target}`.
 fn response_with_sum(outer: &Outer, target: Flat<K>, state: &mut u128) -> Vec<Flat<K>> {
-    let mut message: Vec<Flat<K>> = (0..outer.geom.code_len).map(|_| rnd(state)).collect();
-    let last = message[..outer.geom.code_len - 1]
-        .iter()
-        .fold(target, |acc, v| acc + *v);
+    let k = outer.geom.code_len;
 
-    message[outer.geom.code_len - 1] = last;
+    let mut values: Vec<Flat<K>> = (0..2 * k).map(|_| rnd(state)).collect();
+    values[k - 1] = values[..k - 1].iter().fold(target, |acc, v| acc + *v);
 
-    let low = codeword(outer, &message);
-    let high = uniform_codeword(outer, state);
-
-    product(outer, &low, &high)
+    product_row(outer, &values)
 }
 
 /// Uniform on `{deg < 2k, zero on the message}`.
 fn response_vanishing(outer: &Outer, state: &mut u128) -> Vec<Flat<K>> {
-    let mut message = vec![zero(); outer.geom.code_len];
-    for v in message[outer.geom.message_len..].iter_mut() {
-        *v = rnd(state);
-    }
+    let mut values: Vec<Flat<K>> = (0..2 * outer.geom.code_len).map(|_| rnd(state)).collect();
+    values[..outer.geom.message_len].fill(zero());
 
-    let low = codeword(outer, &message);
-    let high = uniform_codeword(outer, state);
-
-    product(outer, &low, &high)
+    product_row(outer, &values)
 }
 
 fn commit(
@@ -351,7 +336,8 @@ fn simulate(outer: &Outer, coins: &Coins, state: &mut u128) -> View {
     let Outer { layout, .. } = outer;
 
     let total = layout.total_rows();
-    let interleaved = uniform_codeword(outer, state);
+    let data_interleaved = uniform_codeword(outer, state);
+    let mask_interleaved = uniform_product(outer, state);
     let linear = response_with_sum(outer, coins.target, state);
     let quadratic = response_vanishing(outer, state);
 
@@ -363,36 +349,34 @@ fn simulate(outer: &Outer, coins: &Coins, state: &mut u128) -> View {
 
     for (i, &c) in coins.columns.iter().enumerate() {
         let values = &mut opened[i];
-        let mut acc = quadratic[c];
 
+        let mut acc = quadratic[c];
         for (t, [x, y, z]) in coins.triples.iter().enumerate() {
             acc += coins.quadratic[t] * (values[*x] * values[*y] + values[*z]);
         }
 
-        values[layout.quadratic_mask_hi()] =
-            (acc + values[layout.quadratic_mask()]) * inv(outer.vanisher[c]);
+        values[layout.quadratic_mask()] = acc;
 
         let mut acc = linear[c];
         for (w, &r) in coins.weights.iter().zip(&coins.rows_used) {
             acc += w[c] * values[r];
         }
 
-        values[layout.linear_mask_hi()] =
-            (acc + values[layout.linear_mask()]) * inv(outer.vanisher[c]);
+        values[layout.linear_mask()] = acc;
 
-        let mut acc = interleaved[c];
-        let mut next = 0;
-
-        for (r, v) in values.iter().enumerate() {
-            if r == layout.interleaved_mask() {
-                continue;
-            }
-
-            acc += coins.interleaved[next] * *v;
-            next += 1;
+        let mut acc = mask_interleaved[c];
+        for (w, r) in coins.masks.iter().zip(layout.masks()) {
+            acc += *w * values[r];
         }
 
-        values[layout.interleaved_mask()] = acc;
+        values[layout.mask_blind()] = acc;
+
+        let mut acc = data_interleaved[c];
+        for (r, w) in coins.data.iter().enumerate() {
+            acc += *w * values[r];
+        }
+
+        values[layout.data_blind()] = acc;
     }
 
     let (pad_root, pad) = commit(outer, coins, &opened, 0..layout.pad_rows);
@@ -406,7 +390,8 @@ fn simulate(outer: &Outer, coins: &Coins, state: &mut u128) -> View {
         pad,
         claims,
         aux,
-        interleaved: wire_form(outer, &interleaved, outer.geom.code_len),
+        data_interleaved: wire_form(outer, &data_interleaved, outer.geom.code_len),
+        mask_interleaved: wire_form(outer, &mask_interleaved, 2 * outer.geom.code_len),
         linear: wire_form(outer, &linear, 2 * outer.geom.code_len),
         quadratic: wire_form(outer, &quadratic, 2 * outer.geom.code_len),
     }
@@ -437,32 +422,30 @@ fn accepts(outer: &Outer, coins: &Coins, view: &View) -> bool {
     let stacked = Opening::stack(&[&pad, &claims, &aux]).unwrap();
 
     let opened_weights = weights_at_columns(encoder, &coins.messages, &coins.columns).unwrap();
-    let opened_vanisher = encoder.vanisher_at(&coins.columns).unwrap();
-
-    let linear_mask = ProductMask {
-        low: layout.linear_mask(),
-        high: layout.linear_mask_hi(),
-        vanisher: &opened_vanisher,
-    };
-
-    let quadratic_mask = ProductMask {
-        low: layout.quadratic_mask(),
-        high: layout.quadratic_mask_hi(),
-        vanisher: &opened_vanisher,
-    };
+    let data_rows: Vec<usize> = (0..layout.data_blind()).collect();
 
     verify_interleaved(
         encoder,
-        &view.interleaved,
-        &coins.interleaved,
-        layout.interleaved_mask(),
+        &view.data_interleaved,
+        geom.code_len,
+        &coins.data,
+        &data_rows,
+        layout.data_blind(),
+        &stacked,
+    ) && verify_interleaved(
+        encoder,
+        &view.mask_interleaved,
+        2 * geom.code_len,
+        &coins.masks,
+        &layout.masks(),
+        layout.mask_blind(),
         &stacked,
     ) && verify_linear(
         encoder,
         &view.linear,
         &opened_weights,
         &coins.rows_used,
-        &linear_mask,
+        layout.linear_mask(),
         coins.target,
         &stacked,
     ) && verify_quadratic(
@@ -470,7 +453,7 @@ fn accepts(outer: &Outer, coins: &Coins, view: &View) -> bool {
         &view.quadratic,
         &coins.triples,
         &coins.quadratic,
-        &quadratic_mask,
+        layout.quadratic_mask(),
         geom.message_len,
         &stacked,
     )
@@ -522,25 +505,24 @@ fn message_sum(coins: &Coins, rows: &[Vec<Flat<K>>]) -> Flat<K> {
 }
 
 fn honest_view(outer: &Outer, coins: &Coins, rows: &[Vec<Flat<K>>]) -> View {
-    let Outer {
-        geom,
-        layout,
-        vanisher,
-        ..
-    } = outer;
+    let Outer { geom, layout, .. } = outer;
 
-    let interleaved: Vec<Flat<K>> = (0..geom.domain_len)
+    let data_interleaved: Vec<Flat<K>> = (0..geom.domain_len)
         .map(|c| {
-            let mut acc = rows[layout.interleaved_mask()][c];
-            let mut next = 0;
+            let mut acc = rows[layout.data_blind()][c];
+            for (r, w) in coins.data.iter().enumerate() {
+                acc += *w * rows[r][c];
+            }
 
-            for (r, row) in rows.iter().enumerate() {
-                if r == layout.interleaved_mask() {
-                    continue;
-                }
+            acc
+        })
+        .collect();
 
-                acc += coins.interleaved[next] * row[c];
-                next += 1;
+    let mask_interleaved: Vec<Flat<K>> = (0..geom.domain_len)
+        .map(|c| {
+            let mut acc = rows[layout.mask_blind()][c];
+            for (w, r) in coins.masks.iter().zip(layout.masks()) {
+                acc += *w * rows[r][c];
             }
 
             acc
@@ -549,8 +531,7 @@ fn honest_view(outer: &Outer, coins: &Coins, rows: &[Vec<Flat<K>>]) -> View {
 
     let linear: Vec<Flat<K>> = (0..geom.domain_len)
         .map(|c| {
-            let mut acc =
-                rows[layout.linear_mask()][c] + vanisher[c] * rows[layout.linear_mask_hi()][c];
+            let mut acc = rows[layout.linear_mask()][c];
             for (w, &r) in coins.weights.iter().zip(&coins.rows_used) {
                 acc += w[c] * rows[r][c];
             }
@@ -561,9 +542,7 @@ fn honest_view(outer: &Outer, coins: &Coins, rows: &[Vec<Flat<K>>]) -> View {
 
     let quadratic: Vec<Flat<K>> = (0..geom.domain_len)
         .map(|c| {
-            let mut acc = rows[layout.quadratic_mask()][c]
-                + vanisher[c] * rows[layout.quadratic_mask_hi()][c];
-
+            let mut acc = rows[layout.quadratic_mask()][c];
             for (t, [x, y, z]) in coins.triples.iter().enumerate() {
                 acc += coins.quadratic[t] * (rows[*x][c] * rows[*y][c] + rows[*z][c]);
             }
@@ -594,10 +573,122 @@ fn honest_view(outer: &Outer, coins: &Coins, rows: &[Vec<Flat<K>>]) -> View {
         pad,
         claims,
         aux,
-        interleaved: wire_form(outer, &interleaved, geom.code_len),
+        data_interleaved: wire_form(outer, &data_interleaved, geom.code_len),
+        mask_interleaved: wire_form(outer, &mask_interleaved, 2 * geom.code_len),
         linear: wire_form(outer, &linear, 2 * geom.code_len),
         quadratic: wire_form(outer, &quadratic, 2 * geom.code_len),
     }
+}
+
+fn rows_of(outer: &Outer, cells: &[Flat<K>]) -> Vec<Vec<Flat<K>>> {
+    let Outer { geom, layout, .. } = outer;
+
+    let k = geom.code_len;
+    let tail = k - geom.message_len;
+    let wire_tails = (layout.data_blind() - layout.aux_first()) * tail;
+
+    let (pad, rest) = cells.split_at(MASKED_SCALARS);
+    let (claims, rest) = rest.split_at(CLAIMS);
+    let (pad_filler, rest) = rest.split_at(layout.pad_rows * tail);
+    let (claims_filler, masks) = rest.split_at(layout.claim_rows * tail);
+
+    let mut aux_filler = vec![zero(); wire_tails];
+    aux_filler.extend_from_slice(masks);
+
+    let mut rows = build_pad_rows(layout, pad, k, pad_filler).unwrap();
+    rows.extend(build_claim_rows(layout, claims, k, claims_filler).unwrap());
+    rows.extend(build_aux_rows(layout, &[], k, &aux_filler).unwrap());
+
+    encode_rows(outer, 0, &mut rows);
+
+    rows
+}
+
+fn view_vector(outer: &Outer, coins: &Coins, cells: &[Flat<K>], split: bool) -> Vec<Flat<K>> {
+    let rows = rows_of(outer, cells);
+    let view = honest_view(outer, coins, &rows);
+
+    let mut out: Vec<Flat<K>> = [&view.pad, &view.claims, &view.aux]
+        .into_iter()
+        .flat_map(|opening| opening.values.iter().map(|v| v.to_hardware()))
+        .chain(view.data_interleaved)
+        .chain(view.mask_interleaved)
+        .chain(view.linear)
+        .chain(view.quadratic)
+        .collect();
+
+    if split {
+        let coeffs = outer
+            .encoder
+            .coefficients(&rows[outer.layout.linear_mask()])
+            .unwrap();
+
+        out.extend(
+            outer
+                .encoder
+                .evaluate_at(&coeffs[..outer.geom.code_len], &coins.columns)
+                .unwrap(),
+        );
+    }
+
+    out
+}
+
+fn statement_weight(outer: &Outer, coins: &Coins, cell: usize) -> Flat<K> {
+    let l = outer.geom.message_len;
+    let (row, slot) = match cell < MASKED_SCALARS {
+        true => (cell / l, cell % l),
+        false => (
+            outer.layout.pad_rows + (cell - MASKED_SCALARS) / l,
+            (cell - MASKED_SCALARS) % l,
+        ),
+    };
+
+    coins
+        .rows_used
+        .iter()
+        .zip(&coins.messages)
+        .filter(|&(&r, _)| r == row)
+        .fold(zero(), |acc, (_, message)| acc + message[slot])
+}
+
+fn view_leak(outer: &Outer, coins: &Coins, split: bool) -> usize {
+    let Outer { geom, layout, .. } = outer;
+
+    let tail = geom.code_len - geom.message_len;
+    let data = MASKED_SCALARS + CLAIMS;
+    let random = (layout.pad_rows + layout.claim_rows) * tail
+        + aux_filler_len(layout, geom.code_len)
+        - (layout.data_blind() - layout.aux_first()) * tail;
+
+    let unit = |i: usize| {
+        let mut cells = vec![zero(); data + random];
+        cells[i] = Flat::from_raw(K::ONE);
+
+        view_vector(outer, coins, &cells, split)
+    };
+
+    let randomness: Vec<Vec<Flat<K>>> = (data..data + random).map(unit).collect();
+    let base = rank(randomness.clone());
+
+    let weights: Vec<Flat<K>> = (0..data)
+        .map(|i| statement_weight(outer, coins, i))
+        .collect();
+    let pivot = weights.iter().position(|w| *w != zero()).unwrap();
+    let pivot_view = unit(pivot);
+    let pivot_inv = weights[pivot].to_tower().invert().to_hardware();
+
+    let hidden = (0..data).filter(|&i| i != pivot).map(|i| {
+        let scale = weights[i] * pivot_inv;
+
+        unit(i)
+            .into_iter()
+            .zip(&pivot_view)
+            .map(|(v, p)| v + scale * *p)
+            .collect()
+    });
+
+    rank(randomness.into_iter().chain(hidden).collect()) - base
 }
 
 #[test]
@@ -614,10 +705,10 @@ fn product_code_basis_is_independent() {
 }
 
 #[test]
-fn interleaved_mask_spans_row_code() {
+fn data_blind_spans_row_code() {
     for wires in WIRE_COUNTS {
         let outer = outer(wires);
-        let row = outer.layout.interleaved_mask() - outer.layout.aux_first();
+        let row = outer.layout.data_blind() - outer.layout.aux_first();
 
         let images = mask_images(&outer, |rows, c| rows[row][c]);
 
@@ -635,12 +726,9 @@ fn interleaved_mask_spans_row_code() {
 fn linear_mask_spans_zero_sum_product_code() {
     for wires in WIRE_COUNTS {
         let outer = outer(wires);
-        let low = outer.layout.linear_mask() - outer.layout.aux_first();
-        let high = outer.layout.linear_mask_hi() - outer.layout.aux_first();
+        let row = outer.layout.linear_mask() - outer.layout.aux_first();
 
-        let images = mask_images(&outer, |rows, c| {
-            rows[low][c] + outer.vanisher[c] * rows[high][c]
-        });
+        let images = mask_images(&outer, |rows, c| rows[row][c]);
 
         for image in &images {
             assert_eq!(sum_on_message(&outer, image), zero(), "{wires} wires");
@@ -655,10 +743,6 @@ fn linear_mask_spans_zero_sum_product_code() {
 
         assert_eq!(constrained, 2 * outer.geom.code_len - 1, "{wires} wires");
         assert_eq!(rank(images), constrained, "{wires} wires");
-
-        let alone = mask_images(&outer, |rows, c| rows[low][c]);
-
-        assert_eq!(rank(alone), outer.geom.code_len - 1, "{wires} wires");
     }
 }
 
@@ -666,12 +750,9 @@ fn linear_mask_spans_zero_sum_product_code() {
 fn quadratic_mask_spans_vanishing_product_code() {
     for wires in WIRE_COUNTS {
         let outer = outer(wires);
-        let low = outer.layout.quadratic_mask() - outer.layout.aux_first();
-        let high = outer.layout.quadratic_mask_hi() - outer.layout.aux_first();
+        let row = outer.layout.quadratic_mask() - outer.layout.aux_first();
 
-        let images = mask_images(&outer, |rows, c| {
-            rows[low][c] + outer.vanisher[c] * rows[high][c]
-        });
+        let images = mask_images(&outer, |rows, c| rows[row][c]);
 
         for image in &images {
             assert!(vanishes_on_message(&outer, image), "{wires} wires");
@@ -693,12 +774,18 @@ fn quadratic_mask_spans_vanishing_product_code() {
             "{wires} wires"
         );
         assert_eq!(rank(images), constrained, "{wires} wires");
+    }
+}
 
-        let alone = mask_images(&outer, |rows, c| rows[low][c]);
+#[test]
+fn mask_blind_spans_product_code() {
+    for wires in WIRE_COUNTS {
+        let outer = outer(wires);
+        let row = outer.layout.mask_blind() - outer.layout.aux_first();
 
         assert_eq!(
-            rank(alone),
-            outer.geom.code_len - outer.geom.message_len,
+            rank(mask_images(&outer, |rows, c| rows[row][c])),
+            2 * outer.geom.code_len,
             "{wires} wires"
         );
     }
@@ -714,10 +801,7 @@ fn honest_view_verifies() {
         let mut rows = honest_rows(&outer, &coins, &mut state);
 
         coins.target = message_sum(&coins, &rows);
-
-        for row in rows.iter_mut() {
-            outer.encoder.encode(row).unwrap();
-        }
+        encode_rows(&outer, 0, &mut rows);
 
         let view = honest_view(&outer, &coins, &rows);
 
@@ -735,5 +819,16 @@ fn simulated_view_verifies() {
         let view = simulate(&outer, &coins, &mut state);
 
         assert!(accepts(&outer, &coins, &view), "{wires} wires");
+    }
+}
+
+#[test]
+fn whole_view_hides_rows_split_mask_does_not() {
+    for wires in WIRE_COUNTS {
+        let outer = outer(wires);
+        let coins = coins(&outer, &mut SEED.clone());
+
+        assert_eq!(view_leak(&outer, &coins, false), 0, "{wires} wires");
+        assert!(view_leak(&outer, &coins, true) > 0, "{wires} wires");
     }
 }
