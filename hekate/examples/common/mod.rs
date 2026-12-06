@@ -4,10 +4,15 @@
 
 use hekate_core::config::{CodeRate, Config};
 use hekate_core::proofs::InnerProof;
-use hekate_crypto::Digest;
-use hekate_math::TowerField;
-use hekate_program::Program;
+use hekate_core::trace::{Trace, TraceCompatibleField};
+use hekate_crypto::merkle::MerkleArity;
+use hekate_crypto::transcript::Transcript;
+use hekate_crypto::{Digest, Hasher};
+use hekate_math::{BinaryFieldExtras, HardwareField, PackableField, TowerField};
 use hekate_program::digest::{ProgramId, program_id, program_id_hex};
+use hekate_program::{Program, ProgramInstance, ProgramWitness};
+use hekate_verifier::HekateVerifier;
+use hekate_verifier::prepared::{Heights, PreparedProgram, VerifierScratch};
 use hekate_verifier::rejection::Rejection;
 use std::time::Instant;
 use tracing_subscriber::EnvFilter;
@@ -19,13 +24,21 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 
 #[derive(clap::Parser)]
 pub struct RunArgs {
-    /// Code rate of the pool commitment: 1/2 or 1/4.
+    /// Code rate of the pool commitment: 1/2, 1/4 or 1/8.
     #[arg(long, default_value = "1/2", value_parser = parse_rate)]
     rate: CodeRate,
 
     /// Prove in the clear instead of in zero knowledge.
     #[arg(long)]
     no_zk: bool,
+
+    /// Commit pins and rank clocks in the fixed tree, in the clear.
+    #[arg(long, requires = "no_zk")]
+    fixed_tree: bool,
+
+    /// Children per Merkle node: 2, or 4 in the clear.
+    #[arg(long, default_value = "2", value_parser = parse_arity, requires_if("4", "no_zk"))]
+    merkle_arity: MerkleArity,
 
     /// The audited program_id a deployment pins, in lowercase hex.
     /// Unset, the run derives its own and the verifier's drift check cannot fire.
@@ -38,6 +51,8 @@ impl RunArgs {
     pub fn config(&self) -> Config {
         Config {
             zero_knowledge: !self.no_zk,
+            merkle_arity: self.merkle_arity,
+            fixed_tree: self.fixed_tree,
             ..Config::prod_at(self.rate)
         }
     }
@@ -321,11 +336,57 @@ pub fn result(outcome: Result<(), Rejection>) {
     }
 }
 
+/// Verifies `proof` under `config`; under the fixed tree against
+/// the key of the heights `witness` holds, derived in this call.
+pub fn verify<F, H, P>(
+    program_id: &ProgramId,
+    program: &P,
+    instance: &ProgramInstance<F>,
+    witness: &ProgramWitness<F>,
+    proof: &InnerProof<F>,
+    transcript: &mut Transcript<H>,
+    config: &Config,
+) -> Result<(), Rejection>
+where
+    F: HardwareField + PackableField + TraceCompatibleField + BinaryFieldExtras + From<u128>,
+    H: Hasher,
+    P: Program<F> + Sync,
+{
+    match config.fixed_tree {
+        false => {
+            HekateVerifier::<F, H>::verify(program_id, program, instance, proof, transcript, config)
+        }
+        true => {
+            let shape = Heights {
+                main_rows: instance.num_rows(),
+                chiplet_rows: witness
+                    .chiplet_traces
+                    .iter()
+                    .map(|trace| 1 << trace.num_vars())
+                    .collect(),
+            };
+
+            let prepared = PreparedProgram::keyed::<P, H>(program, config, &[shape])
+                .map_err(Rejection::Program)?;
+
+            HekateVerifier::<F, H>::verify_prepared(
+                program_id,
+                &prepared,
+                instance,
+                proof,
+                transcript,
+                &mut VerifierScratch::new(),
+            )
+        }
+    }
+}
+
 fn parse_rate(s: &str) -> Result<CodeRate, String> {
     match s {
         "1/2" => Ok(CodeRate::Half),
         "1/4" => Ok(CodeRate::Quarter),
-        _ => Err(format!("expected 1/2 or 1/4, got {s}")),
+        "1/8" => Ok(CodeRate::Eighth),
+        _ => Err(format!("expected 1/2, 1/4 or 1/8, got {s}")),
     }
 }
 
@@ -346,6 +407,14 @@ fn decode_id(s: &str) -> Option<ProgramId> {
     }
 
     Some(out)
+}
+
+fn parse_arity(s: &str) -> Result<MerkleArity, String> {
+    match s {
+        "2" => Ok(MerkleArity::Two),
+        "4" => Ok(MerkleArity::Four),
+        _ => Err(format!("expected 2 or 4, got {s}")),
+    }
 }
 
 fn enc_size<T: serde::Serialize>(val: &T, cfg: bincode::config::Configuration) -> usize {
