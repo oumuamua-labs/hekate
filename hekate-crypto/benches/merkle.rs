@@ -4,7 +4,7 @@
 
 use core::hint::black_box;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
-use hekate_crypto::merkle::{MerkleTree, Tag};
+use hekate_crypto::merkle::{MerkleArity, MerkleTree, Tag};
 #[cfg(feature = "parallel")]
 use hekate_crypto::merkle::{hash_symbol_leaf, hash_symbol_leaves};
 use hekate_crypto::{DefaultHasher, Digest, Hasher, default_hasher_name};
@@ -101,37 +101,46 @@ fn bench_merkle_build(c: &mut Criterion) {
     group.sample_size(10);
     group.measurement_time(Duration::from_secs(20));
 
-    for &num_vars in &[10usize, 14, 18] {
-        let num_leaves = 1usize << num_vars;
-        let leaves = build_leaves(num_leaves);
+    for arity in [MerkleArity::Two, MerkleArity::Four] {
+        let ary = arity.children();
 
-        group.throughput(Throughput::Elements(num_leaves as u64));
+        for &num_vars in &[10usize, 14, 18] {
+            let num_leaves = 1usize << num_vars;
+            let leaves = build_leaves(num_leaves);
 
-        group.bench_with_input(BenchmarkId::new("new", num_vars), &num_vars, |b, _| {
-            b.iter(|| {
-                let tree = MerkleTree::<F, H>::new(black_box(&leaves));
-                black_box(tree.root())
-            })
-        });
+            group.throughput(Throughput::Elements(num_leaves as u64));
 
-        group.bench_with_input(
-            BenchmarkId::new("streaming", num_vars),
-            &num_vars,
-            |b, _| {
-                b.iter(|| {
-                    let (mut tree, leaf_offset) = MerkleTree::<F, H>::allocate_tree(num_leaves);
-                    let leaf_layer = tree.leaves_mut(leaf_offset).unwrap();
+            group.bench_with_input(
+                BenchmarkId::new(format!("new/{ary}-ary"), num_vars),
+                &num_vars,
+                |b, _| {
+                    b.iter(|| {
+                        let tree = MerkleTree::<F, H>::new(black_box(&leaves), arity);
+                        black_box(tree.root())
+                    })
+                },
+            );
 
-                    for (i, slot) in leaf_layer.iter_mut().enumerate() {
-                        slot.write(leaves[i]);
-                    }
+            group.bench_with_input(
+                BenchmarkId::new(format!("streaming/{ary}-ary"), num_vars),
+                &num_vars,
+                |b, _| {
+                    b.iter(|| {
+                        let (mut tree, leaf_offset) =
+                            MerkleTree::<F, H>::allocate_tree(num_leaves, arity);
+                        let leaf_layer = tree.leaves_mut(leaf_offset).unwrap();
 
-                    tree.build_layers(leaf_offset).unwrap();
+                        for (i, slot) in leaf_layer.iter_mut().enumerate() {
+                            slot.write(leaves[i]);
+                        }
 
-                    black_box(tree.root())
-                })
-            },
-        );
+                        tree.build_layers(leaf_offset).unwrap();
+
+                        black_box(tree.root())
+                    })
+                },
+            );
+        }
     }
 
     group.finish();
@@ -142,36 +151,45 @@ fn bench_merkle_prove_verify(c: &mut Criterion) {
     group.sample_size(20);
     group.measurement_time(Duration::from_secs(15));
 
-    for &num_vars in &[10usize, 14, 18] {
-        let num_leaves = 1usize << num_vars;
-        let leaves = build_leaves(num_leaves);
-        let tree = MerkleTree::<F, H>::new(&leaves);
-        let root = tree.root();
+    for arity in [MerkleArity::Two, MerkleArity::Four] {
+        let ary = arity.children();
+        for &num_vars in &[10usize, 14, 18] {
+            let num_leaves = 1usize << num_vars;
+            let leaves = build_leaves(num_leaves);
+            let tree = MerkleTree::<F, H>::new(&leaves, arity);
+            let root = tree.root();
 
-        let mut rng = StdRng::seed_from_u64(123);
-        let idx = (rng.next_u64() as usize) & (num_leaves - 1);
+            let mut rng = StdRng::seed_from_u64(123);
+            let idx = (rng.next_u64() as usize) & (num_leaves - 1);
 
-        // Precompute one proof
-        // for verify-only bench.
-        let proof = tree.prove(idx).unwrap();
+            // Precompute one proof for verify-only bench
+            let proof = tree.prove(idx).unwrap();
 
-        group.bench_with_input(BenchmarkId::new("prove", num_vars), &num_vars, |b, _| {
-            b.iter(|| black_box(tree.prove(black_box(idx)).unwrap()))
-        });
+            group.bench_with_input(
+                BenchmarkId::new(format!("prove/{ary}-ary"), num_vars),
+                &num_vars,
+                |b, _| b.iter(|| black_box(tree.prove(black_box(idx)).unwrap())),
+            );
 
-        // Throughput:
-        // number of sibling hashes checked.
-        group.throughput(Throughput::Elements(proof.len() as u64));
-        group.bench_with_input(BenchmarkId::new("verify", num_vars), &num_vars, |b, _| {
-            b.iter(|| {
-                black_box(MerkleTree::<F, H>::verify(
-                    black_box(&root),
-                    black_box(leaves[idx]),
-                    black_box(idx),
-                    black_box(&proof),
-                ))
-            })
-        });
+            // Throughput:
+            // number of sibling hashes checked.
+            group.throughput(Throughput::Elements(proof.len() as u64));
+            group.bench_with_input(
+                BenchmarkId::new(format!("verify/{ary}-ary"), num_vars),
+                &num_vars,
+                |b, _| {
+                    b.iter(|| {
+                        black_box(MerkleTree::<F, H>::verify(
+                            black_box(&root),
+                            black_box(leaves[idx]),
+                            black_box(idx),
+                            black_box(&proof),
+                            arity,
+                        ))
+                    })
+                },
+            );
+        }
     }
 
     group.finish();
