@@ -23,7 +23,6 @@ use hekate_program::circuit::{Circuit, CircuitProgram};
 use hekate_program::define_columns;
 use hekate_program::{Air, FixedShape, ProgramInstance, ProgramWitness};
 use hekate_prover_sys::prove;
-use hekate_verifier::HekateVerifier;
 use ml_dsa::{B32, MlDsa44, MlDsa65, MlDsa87, SigningKey};
 use rand::{TryRngCore, rngs::OsRng};
 use zeroize::Zeroizing;
@@ -276,10 +275,11 @@ fn run(args: &common::RunArgs, label: &str, params: MlDsaParams, batch: &[Signed
 
     let verify_start = Instant::now();
     let outcome = common::phase_with_mem("Verifying", || {
-        HekateVerifier::<F, H>::verify(
+        common::verify(
             &pinned_id,
             &program,
             &instance,
+            &witness,
             &proof,
             &mut verifier_transcript,
             &config,

@@ -25,7 +25,6 @@ use hekate_program::define_columns;
 use hekate_program::permutation::{PermutationCheckSpec, Source};
 use hekate_program::{FixedShape, ProgramInstance, ProgramWitness};
 use hekate_prover_sys::prove;
-use hekate_verifier::HekateVerifier;
 use ml_kem::{Encapsulate, Kem, MlKem512, MlKem768, MlKem1024, TryKeyInit};
 use rand::{TryRngCore, rngs::OsRng};
 use zeroize::Zeroizing;
@@ -339,10 +338,11 @@ fn run<K: Kem>(args: &common::RunArgs, label: &str, params: MlKemParams) {
 
     let pinned_id = args.audited_id(&program);
     let outcome = common::phase_with_mem("Verifying", || {
-        HekateVerifier::<F, H>::verify(
+        common::verify(
             &pinned_id,
             &program,
             &instance,
+            &witness,
             &proof,
             &mut verifier_transcript,
             &config,
