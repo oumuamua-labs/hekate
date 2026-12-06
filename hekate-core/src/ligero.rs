@@ -8,7 +8,7 @@ use crate::proofs::OuterOpening;
 use alloc::vec;
 use alloc::vec::Vec;
 use hekate_crypto::Hasher;
-use hekate_crypto::merkle::{MerkleTree, Multiproof, Tag};
+use hekate_crypto::merkle::{MerkleArity, MerkleTree, Multiproof, Tag};
 use hekate_crypto::transcript::Transcript;
 use hekate_math::fft::vanish_eval;
 use hekate_math::{
@@ -707,6 +707,7 @@ pub fn verify_opening<F: TowerField + HardwareField, H: Hasher>(
         geom.queries,
         &leaves,
         &opening.multiproof,
+        MerkleArity::Two,
     )
 }
 
@@ -941,7 +942,7 @@ mod tests {
             .collect();
 
         let mut preimage: Vec<u8> = column.iter().flat_map(|v| v.to_bytes()).collect();
-        preimage.push(0x03);
+        preimage.push(Tag::OuterLeaf as u8);
 
         assert_eq!(
             column_leaf::<F, H>(column.iter().copied()),

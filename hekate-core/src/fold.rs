@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use alloc::vec::Vec;
-use hekate_crypto::merkle::layer_log;
+use hekate_crypto::merkle::{MerkleArity, layer_log, path_digests};
 use hekate_math::{Block256, TowerField};
 
 use crate::config::{
@@ -16,6 +16,10 @@ const MASKS: usize = 2;
 /// The phase a polynomial is committed in; a tree holds one kind.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PolyKind {
+    /// A table's pinned columns and rank clocks, committed from
+    /// the program alone; the verifier derives its root.
+    Fixed,
+
     /// A table's packed trace, committed before `γ`, `β`.
     Trace,
 
@@ -187,6 +191,9 @@ pub struct FoldLayout {
     /// `t`, the query paths through every round.
     num_queries: usize,
 
+    /// Children per node of every tree.
+    merkle_arity: MerkleArity,
+
     /// One fold per committed polynomial, derived order.
     polys: Vec<PolyFold>,
 
@@ -229,6 +236,7 @@ impl FoldLayout {
         let stop_vars = num_vars - (num_vars - ceiling).div_ceil(arity_log) * arity_log;
 
         let num_queries = config.num_queries;
+        let merkle_arity = config.merkle_arity;
 
         let mask = PolyShape {
             kind: PolyKind::Mask,
@@ -271,19 +279,20 @@ impl FoldLayout {
                 leaf_symbols,
                 leaf_bytes,
                 depth,
-                layer_log: layer_log(num_queries, depth),
+                layer_log: layer_log(num_queries, depth, merkle_arity),
             }
         };
 
         let mut trees = Vec::new();
-        for kind in [PolyKind::Trace, PolyKind::Helper] {
+        for kind in [PolyKind::Fixed, PolyKind::Trace, PolyKind::Helper] {
             let members: Vec<usize> = polys
                 .iter()
                 .enumerate()
                 .filter(|(_, fold)| {
                     matches!(
                         (kind, fold.shape.kind),
-                        (PolyKind::Trace, PolyKind::Trace)
+                        (PolyKind::Fixed, PolyKind::Fixed)
+                            | (PolyKind::Trace, PolyKind::Trace)
                             | (PolyKind::Helper, PolyKind::Helper | PolyKind::Mask)
                     )
                 })
@@ -328,6 +337,7 @@ impl FoldLayout {
             arity_log,
             log_inv_rate,
             num_queries,
+            merkle_arity,
             polys,
             trees,
             radius: Radius::Unique,
@@ -392,6 +402,11 @@ impl FoldLayout {
         self.num_queries
     }
 
+    /// Returns the children per node of every tree.
+    pub fn merkle_arity(&self) -> MerkleArity {
+        self.merkle_arity
+    }
+
     /// Returns one fold per committed polynomial, in derived order.
     pub fn polys(&self) -> &[PolyFold] {
         &self.polys
@@ -435,8 +450,8 @@ impl FoldLayout {
                     .num_queries
                     .min(1usize.checked_shl(tree.depth as u32).unwrap_or(usize::MAX));
 
-                let digests =
-                    1 + self.num_queries * (tree.depth - tree.layer_log) + (1 << tree.layer_log);
+                let path = path_digests(tree.depth, tree.layer_log, self.merkle_arity);
+                let digests = 1 + self.num_queries * path + (1 << tree.layer_log);
 
                 leaves * tree.leaf_bytes + digests * digest_bytes
             })
@@ -847,6 +862,8 @@ mod tests {
         assert!(bits(CodeRate::Half, 240) < 100);
         assert!(bits(CodeRate::Quarter, 148) >= 100);
         assert!(bits(CodeRate::Quarter, 147) < 100);
+        assert!(bits(CodeRate::Eighth, 121) >= 100);
+        assert!(bits(CodeRate::Eighth, 120) < 100);
     }
 
     #[test]
@@ -1085,7 +1102,11 @@ mod tests {
         let (multiplicity, polys) = (64.0f64, 64);
         let floor = 2f64.powi(-(MIN_PRODUCTION_BITS as i32));
 
-        for (rate, note_edge) in [(CodeRate::Half, 38), (CodeRate::Quarter, 37)] {
+        for (rate, note_edge) in [
+            (CodeRate::Half, 38),
+            (CodeRate::Quarter, 37),
+            (CodeRate::Eighth, 35),
+        ] {
             let prod = Config {
                 zero_knowledge: false,
                 ..Config::prod_at(rate)
@@ -1182,5 +1203,49 @@ mod tests {
                 min_bits: 220,
             }
         );
+    }
+
+    #[test]
+    fn four_ary_proof_bytes() {
+        let tiny = Config {
+            num_queries: 2,
+            merkle_arity: MerkleArity::Four,
+            ..config(1, 1, false)
+        };
+
+        let layout = FoldLayout::new(&tiny, &[trace(4, 0)]).unwrap();
+
+        // Depths 4, 3, 2 put the layer at levels 2, 1, 2:
+        // 11, 9 and 5 digests beside the leaves,
+        // against 9, 7 and 5 for the binary trees above.
+        assert_eq!(layout.proof_bytes(32), 416 + 416 + 288 + 192 + 64);
+    }
+
+    #[test]
+    fn four_ary_under_zero_knowledge() {
+        let four = |zero_knowledge| Config {
+            merkle_arity: MerkleArity::Four,
+            ..config(4, 11, zero_knowledge)
+        };
+
+        assert_eq!(
+            rejection(&four(true), &[trace(20, 0)]),
+            config::Error::FourAryUnderZeroKnowledge
+        );
+        assert!(FoldLayout::new(&four(false), &[trace(20, 0)]).is_ok());
+    }
+
+    #[test]
+    fn fixed_tree_under_zero_knowledge() {
+        let fixed = |zero_knowledge| Config {
+            fixed_tree: true,
+            ..config(4, 11, zero_knowledge)
+        };
+
+        assert_eq!(
+            rejection(&fixed(true), &[trace(20, 0)]),
+            config::Error::FixedTreeUnderZeroKnowledge
+        );
+        assert!(FoldLayout::new(&fixed(false), &[trace(20, 0)]).is_ok());
     }
 }
