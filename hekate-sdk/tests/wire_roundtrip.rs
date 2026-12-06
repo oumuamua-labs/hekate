@@ -18,7 +18,7 @@ use hekate_core::proofs::{
 };
 use hekate_core::trace::ColumnTrace;
 use hekate_core::trace::{ColumnType, Trace, TraceBuilder, TraceColumn};
-use hekate_crypto::merkle::Multiproof;
+use hekate_crypto::merkle::{MerkleArity, Multiproof};
 use hekate_gadgets::{
     ArithmeticOpcode, CpuArithColumns, CpuFetchColumns, CpuMemColumns, Instruction,
     IntArithmeticChiplet, IntArithmeticLayout, IntArithmeticOp, MemoryEvent, RamChiplet,
@@ -835,9 +835,11 @@ fn config_roundtrip() {
         num_queries: 200,
         fold_arity_log: 3,
         early_stop_vars: 7,
+        merkle_arity: MerkleArity::Four,
         min_security_bits: 120,
         outer_queries: 300,
         zero_knowledge: false,
+        fixed_tree: true,
     };
 
     let bytes = serialize_bundle(&program, &instance, &witness, &config).unwrap();
@@ -847,9 +849,11 @@ fn config_roundtrip() {
     assert_eq!(restored.config.num_queries, 200);
     assert_eq!(restored.config.fold_arity_log, 3);
     assert_eq!(restored.config.early_stop_vars, 7);
+    assert_eq!(restored.config.merkle_arity, MerkleArity::Four);
     assert_eq!(restored.config.min_security_bits, 120);
     assert_eq!(restored.config.outer_queries, 300);
     assert!(!restored.config.zero_knowledge);
+    assert!(restored.config.fixed_tree);
 }
 
 #[test]
