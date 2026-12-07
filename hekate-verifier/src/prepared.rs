@@ -46,7 +46,7 @@ impl<F: TowerField> PreparedProgram<F> {
         }
 
         // One read: the id hashes the table the proofs are checked against
-        let main = ChipletDef::from_main_table(program);
+        let main = ChipletDef::from_main_table(program)?;
         let chiplets = program.chiplet_defs()?;
         let num_public_inputs = program.num_public_inputs();
 
@@ -216,6 +216,25 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
+    struct Narrowed;
+
+    impl Air<F> for Narrowed {
+        fn column_layout(&self) -> &[ColumnType] {
+            &[ColumnType::B32, ColumnType::B128]
+        }
+
+        fn virtual_column_layout(&self) -> &[ColumnType] {
+            &[ColumnType::B32, ColumnType::B64]
+        }
+
+        fn constraint_ast(&self) -> ConstraintAst<F> {
+            ConstraintSystem::<F>::new().build()
+        }
+    }
+
+    impl Program<F> for Narrowed {}
+
     #[test]
     fn program_id_binds_checked_main_table() {
         let program = OrderDependent::default();
@@ -247,6 +266,17 @@ mod tests {
             Err(errors::Error::Protocol {
                 protocol: "verifier",
                 message: "AST reads a next-row cell its plan ships no claim for",
+            })
+        );
+    }
+
+    #[test]
+    fn prepare_rejects_stated_virtual_layout() {
+        assert_eq!(
+            PreparedProgram::new(&Narrowed, &Config::default()).err(),
+            Some(errors::Error::Protocol {
+                protocol: "chiplet",
+                message: "virtual_column_layout does not match column_layout and virtual_expander",
             })
         );
     }

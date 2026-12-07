@@ -65,6 +65,8 @@ pub trait Air<F: TowerField>: Sized + Clone + Sync {
         "HekateAir".to_string()
     }
 
+    /// Returns the length of `virtual_column_layout`;
+    /// snapshots refuse overrides that differ.
     fn num_columns(&self) -> usize {
         self.virtual_column_layout().len()
     }
@@ -86,9 +88,9 @@ pub trait Air<F: TowerField>: Sized + Clone + Sync {
     /// [`ColumnType`] states what the commitment binds.
     fn column_layout(&self) -> &[ColumnType];
 
-    /// Returns the virtual layout of the columns
-    /// (after unpacking). Defaults to the expander's
-    /// layout if present, else the physical layout.
+    /// Returns the virtual layout of the columns (after unpacking),
+    /// the expander's layout if present, else the physical layout;
+    /// snapshots refuse overrides that differ.
     fn virtual_column_layout(&self) -> &[ColumnType] {
         match self.virtual_expander() {
             Some(e) => e.virtual_layout(),
