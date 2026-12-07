@@ -968,8 +968,8 @@ mod tests {
         assert_eq!(pool.layout().num_vars(), 7);
         assert_eq!(table.pieces, 1..2);
         assert_eq!(pool.trace_polys(), 2);
-        assert_eq!(pool.trace_run(0), Some((0, 0..8)));
-        assert_eq!(pool.trace_run(1), Some((0, 8..10)));
+        assert_eq!(pool.trace_run(0), Some((0, 0..7)));
+        assert_eq!(pool.trace_run(1), Some((0, 7..10)));
         assert_eq!(pool.trace_run(2), None);
         assert_eq!(committed_cells(pool.layout()), 320);
     }

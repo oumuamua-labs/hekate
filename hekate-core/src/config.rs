@@ -89,6 +89,10 @@ pub enum Error {
         row_vars: usize,
         noise_cells: usize,
     },
+
+    /// Under zero knowledge a tree of committed polynomials
+    /// has leaves of one symbol, outside the hiding bound.
+    OneSymbolLeaf,
 }
 
 impl fmt::Display for Error {
@@ -151,6 +155,11 @@ impl fmt::Display for Error {
                 f,
                 "polynomial {poly}: uniform blocks of 2^{row_vars} rows \
                  cannot hold its {noise_cells} noise cells",
+            ),
+            Self::OneSymbolLeaf => write!(
+                f,
+                "zero knowledge needs two or more symbols per leaf of every polynomial \
+                 tree: raise fold_arity_log or widen the trace",
             ),
         }
     }

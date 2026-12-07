@@ -198,9 +198,9 @@ pub struct FoldLayout {
 }
 
 impl FoldLayout {
-    /// Lays out `shapes`, given in derived order. Errors on
-    /// an arity or stop bound out of range, a pool below one
-    /// round, uniform blocks below the noise, or weak bits.
+    /// Lays out `shapes`, given in derived order. Errors on an
+    /// out-of-range arity or stop, a pool below one round, blocks
+    /// below the noise, weak bits, or a one-symbol ZK leaf.
     pub fn new(config: &Config, shapes: &[PolyShape]) -> errors::Result<Self> {
         config.check_fold()?;
 
@@ -350,6 +350,15 @@ impl FoldLayout {
             .into());
         }
 
+        let one_symbol_leaf = layout
+            .trees
+            .iter()
+            .any(|tree| matches!(tree.kind, TreeKind::Polys(_)) && tree.leaf_symbols < 2);
+
+        if config.zero_knowledge && config.min_security_bits > 0 && one_symbol_leaf {
+            return Err(config::Error::OneSymbolLeaf.into());
+        }
+
         Ok(layout)
     }
 
@@ -418,7 +427,6 @@ impl FoldLayout {
     /// and paths, the fold rounds and the final layer.
     pub fn proof_bytes(&self, digest_bytes: usize) -> usize {
         let fold_bytes = Block256::BITS / 8;
-
         let opened: usize = self
             .trees
             .iter()
@@ -507,13 +515,15 @@ pub fn noise_cells_of(config: &Config, shapes: &[PolyShape]) -> errors::Result<V
         .collect())
 }
 
-/// Returns `(t + 2) · 2^leaf_vars + 1`, the uniform cells that hide a
-/// polynomial opened at `2^leaf_vars` symbols per query in zero knowledge.
+/// Returns `(2^κ + 1) · 2^leaf_vars` uniform cells, `2^κ`
+/// the least power of two at or above `t + 3`: cell `2^κ`
+/// of a slice is the first weighed by a fresh coordinate.
 pub fn noise_cells(num_queries: usize, leaf_vars: usize) -> usize {
     num_queries
-        .saturating_add(2)
+        .saturating_add(3)
+        .checked_next_power_of_two()
+        .map_or(usize::MAX, |far| far.saturating_add(1))
         .saturating_mul(1 << leaf_vars)
-        .saturating_add(1)
 }
 
 fn fold_of(config: &Config, num_vars: usize, shape: PolyShape) -> PolyFold {
@@ -950,11 +960,41 @@ mod tests {
     }
 
     #[test]
-    fn noise_holds_two_leaves_and_one_cell_past_queries() {
-        let t = 241;
+    fn noise_holds_far_cell_past_queries() {
+        assert_eq!(noise_cells(241, 0), 257);
+        assert_eq!(noise_cells(241, 4), 16 * 257);
+        assert_eq!(noise_cells(253, 0), 257);
+        assert_eq!(noise_cells(254, 0), 513);
+        assert_eq!(noise_cells(262, 0), 513);
+        assert_eq!(noise_cells(531, 0), 1025);
+    }
 
-        assert_eq!(noise_cells(t, 0), t + 3);
-        assert_eq!(noise_cells(t, 4), 16 * (t + 2) + 1);
+    #[test]
+    fn one_symbol_leaf_rejected_in_zero_knowledge() {
+        let lifted = [trace(12, 0), helper(14, 0)];
+        let floor = |zero_knowledge| Config {
+            min_security_bits: MIN_PRODUCTION_BITS,
+            ..config(2, 10, zero_knowledge)
+        };
+
+        let unchecked = FoldLayout::new(&config(2, 10, true), &lifted).unwrap();
+
+        assert_eq!(unchecked.trees()[0].leaf_symbols, 1);
+
+        assert_eq!(
+            rejection(&floor(true), &lifted),
+            config::Error::OneSymbolLeaf
+        );
+
+        let lowest = Config {
+            min_security_bits: 1,
+            ..config(2, 10, true)
+        };
+
+        assert_eq!(rejection(&lowest, &lifted), config::Error::OneSymbolLeaf);
+
+        assert!(FoldLayout::new(&floor(false), &lifted).is_ok());
+        assert!(FoldLayout::new(&floor(true), &[trace(14, 0), helper(14, 0)]).is_ok());
     }
 
     #[test]
@@ -983,7 +1023,10 @@ mod tests {
 
         assert_eq!(
             fields(true),
-            [(CodeField::B128, 4 * (t + 2) + 1), (CodeField::B128, t + 3)]
+            [
+                (CodeField::B128, noise_cells(t, 2)),
+                (CodeField::B128, noise_cells(t, 0))
+            ]
         );
         assert_eq!(fields(false), [(CodeField::B64, 0), (CodeField::B32, 0)]);
     }
