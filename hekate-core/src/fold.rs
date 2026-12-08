@@ -417,6 +417,27 @@ impl FoldLayout {
         &self.trees
     }
 
+    /// Returns the low bits each query drops for its index at
+    /// `open_round`, `None` outside rounds 1 to [`Self::rounds`].
+    pub fn query_shift(&self, open_round: usize) -> Option<usize> {
+        match (1..=self.rounds()).contains(&open_round) {
+            true => Some(self.arity_log * (open_round - 1)),
+            false => None,
+        }
+    }
+
+    /// Returns the indices `queries` open at `open_round`, ascending
+    /// and distinct, `None` outside rounds 1 to [`Self::rounds`].
+    pub fn opened_positions(&self, open_round: usize, queries: &[usize]) -> Option<Vec<usize>> {
+        let shift = self.query_shift(open_round)?;
+
+        let mut positions: Vec<usize> = queries.iter().map(|&q| q >> shift).collect();
+        positions.sort_unstable();
+        positions.dedup();
+
+        Some(positions)
+    }
+
     /// Returns the radius the security estimate runs at.
     pub fn radius(&self) -> Radius {
         self.radius
