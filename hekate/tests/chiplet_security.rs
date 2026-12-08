@@ -151,7 +151,8 @@ fn prove_and_verify(
     let pinned_id = program_id(air).unwrap();
 
     let baseline =
-        HekateVerifier::<F, H>::verify(&pinned_id, air, instance, &proof, &mut vt, config);
+        HekateVerifier::<F, H>::verify(&pinned_id, air, instance, &proof, &mut vt, config)
+            .map(|_| ());
 
     (proof, baseline)
 }

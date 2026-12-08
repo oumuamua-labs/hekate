@@ -460,10 +460,7 @@ fn paired_air_constraint_ast_mutated_post_prove_rejected() {
     let mut vt = Transcript::<H>::new(b"AuditP0");
     let pinned_id = program_id(&air).unwrap();
 
-    assert_eq!(
-        HekateVerifier::<F, H>::verify(&pinned_id, &air, &instance, &proof, &mut vt, &config),
-        Ok(())
-    );
+    HekateVerifier::<F, H>::verify(&pinned_id, &air, &instance, &proof, &mut vt, &config).unwrap();
 
     air.include_mutex.store(false, Ordering::SeqCst);
 

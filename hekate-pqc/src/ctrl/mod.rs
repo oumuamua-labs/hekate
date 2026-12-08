@@ -721,6 +721,7 @@ mod tests {
                 &mut transcript,
                 &config,
             )
+            .map(|_| ())
         }
     }
 
