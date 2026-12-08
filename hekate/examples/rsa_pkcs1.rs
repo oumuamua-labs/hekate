@@ -17,7 +17,6 @@ use hekate_prover_sys::prove;
 use hekate_rsa::statement::Pkcs1Statement;
 use hekate_sdk::preflight::preflight;
 use hekate_sha2::pad_message;
-use hekate_verifier::HekateVerifier;
 use rand::{TryRngCore, rngs::OsRng};
 use zeroize::Zeroizing;
 
@@ -156,10 +155,11 @@ fn main() {
 
     let pinned_id = args.run.audited_id::<F, _>(program);
     let outcome = common::phase_with_mem("Verifying", || {
-        HekateVerifier::<F, H>::verify(
+        common::verify(
             &pinned_id,
             program,
             &instance,
+            &witness,
             &proof,
             &mut verifier_transcript,
             &config,

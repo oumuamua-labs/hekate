@@ -136,13 +136,35 @@ enum UnitOp {
 enum Home {
     Column(usize),
     Helper(usize),
+    Fixed(usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Place {
     Trace(usize),
     Helper(usize),
+    Fixed(usize),
     Bound,
+}
+
+/// Physical source of one virtual column: the whole
+/// column, or tower bit `bit` of its `planes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ColumnRead {
+    Whole(usize),
+    Plane {
+        column: usize,
+        bit: usize,
+        planes: usize,
+    },
+}
+
+impl ColumnRead {
+    pub(crate) fn column(self) -> usize {
+        match self {
+            ColumnRead::Whole(column) | ColumnRead::Plane { column, .. } => column,
+        }
+    }
 }
 
 /// Declarative physical->virtual column expander for chiplets.
@@ -548,7 +570,7 @@ impl VirtualExpander {
             .collect()
     }
 
-    pub(crate) fn whole_column(&self, virt: usize) -> Option<usize> {
+    pub(crate) fn column_read(&self, virt: usize) -> Option<ColumnRead> {
         let mut base = 0usize;
         for entry in &self.entries {
             let width = match entry.kind {
@@ -557,12 +579,22 @@ impl VirtualExpander {
             };
 
             if virt < base + width {
-                return match entry.kind {
-                    EntryKind::ExpandBits { .. } => None,
-                    EntryKind::PassThrough { .. } | EntryKind::ControlBits { .. } => {
-                        Some(entry.phy_col_start + (virt - base))
+                let offset = virt - base;
+
+                return Some(match entry.kind {
+                    EntryKind::ExpandBits { storage, .. } => {
+                        let planes = storage.byte_size() * 8;
+
+                        ColumnRead::Plane {
+                            column: entry.phy_col_start + offset / planes,
+                            bit: offset % planes,
+                            planes,
+                        }
                     }
-                };
+                    EntryKind::PassThrough { .. } | EntryKind::ControlBits { .. } => {
+                        ColumnRead::Whole(entry.phy_col_start + offset)
+                    }
+                });
             }
 
             base += width;
@@ -613,6 +645,14 @@ impl Default for VirtualExpander {
     }
 }
 
+/// Blocks of one table's fixed polynomial: its pinned
+/// physical columns, ascending, then its rank clock columns.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct FixedBlocks {
+    pub columns: Vec<usize>,
+    pub clocks: usize,
+}
+
 /// Maps the claimed virtual evals and the committed columns onto
 /// units: a bit-expanded column's planes join a GF(2) unit, and
 /// a column read only whole joins a unit over its own field.
@@ -634,6 +674,7 @@ pub struct RingSwitchPlan {
     num_claims: usize,
     expands: bool,
 
+    fixed: FixedBlocks,
     places: Vec<Place>,
     blocks: Vec<Vec<(usize, usize)>>,
     bindings: Vec<PlaneBinding>,
@@ -647,13 +688,35 @@ impl RingSwitchPlan {
         num_h: usize,
         next_read: &[bool],
     ) -> Result<Self, Error> {
-        Self::build(layout, entries, num_blind, num_h, next_read, false)
+        let fixed = FixedBlocks::default();
+
+        Self::build(layout, entries, num_blind, num_h, next_read, false, fixed)
     }
 
-    /// Packs aligned bit planes, and the columns read only
-    /// whole and once by field, into shared blocks. Zero
-    /// knowledge only: base mode checks no bindings.
+    /// [`Self::new`] with `fixed` moved to the table's fixed polynomial;
+    /// errs on a column outside the layout or out of ascending order.
+    pub fn with_fixed(
+        layout: &[ColumnType],
+        entries: Option<&[ExpansionEntry]>,
+        num_blind: usize,
+        num_h: usize,
+        next_read: &[bool],
+        fixed: FixedBlocks,
+    ) -> Result<Self, Error> {
+        Self::build(layout, entries, num_blind, num_h, next_read, false, fixed)
+    }
+
+    /// Packs aligned bit planes, and the columns read only whole
+    /// and once by field, into shared blocks; base mode checks
+    /// no bindings. Zero knowledge only: errs on fixed blocks.
     pub fn pooled(&self) -> Result<Self, Error> {
+        if self.fixed_blocks() > 0 {
+            return Err(Error::Protocol {
+                protocol: "ring_switch_plan",
+                message: "fixed blocks have no pooled form",
+            });
+        }
+
         Self::build(
             &self.layout,
             self.entries.as_deref(),
@@ -661,6 +724,7 @@ impl RingSwitchPlan {
             self.h_cols,
             &self.next_read,
             true,
+            FixedBlocks::default(),
         )
     }
 
@@ -703,6 +767,7 @@ impl RingSwitchPlan {
             .map(|place| match *place {
                 Place::Trace(block) => Some((PolyKind::Trace, block)),
                 Place::Helper(slot) => Some((PolyKind::Helper, slot)),
+                Place::Fixed(slot) => Some((PolyKind::Fixed, slot)),
                 Place::Bound => None,
             })
             .collect()
@@ -716,6 +781,17 @@ impl RingSwitchPlan {
 
     pub fn trace_blocks(&self) -> usize {
         self.blocks.len()
+    }
+
+    /// Returns the blocks of the table's fixed polynomial:
+    /// its pinned columns, then its rank clocks.
+    pub fn fixed_blocks(&self) -> usize {
+        self.fixed.columns.len() + self.fixed.clocks
+    }
+
+    /// Returns the physical columns the fixed polynomial holds.
+    pub fn fixed_columns(&self) -> &[usize] {
+        &self.fixed.columns
     }
 
     pub fn blocks(&self) -> &[Vec<(usize, usize)>] {
@@ -733,6 +809,22 @@ impl RingSwitchPlan {
             .collect()
     }
 
+    /// Returns the first rank clock's claim, the clocks
+    /// following it in turn; `None` without clocks.
+    pub fn first_clock_claim(&self) -> Option<usize> {
+        let h_first = self.num_claims - self.h_cols - self.h_blinds;
+
+        (self.fixed.clocks > 0).then(|| h_first - self.fixed.clocks)
+    }
+
+    /// Tests whether the fixed polynomial commits `claim`.
+    pub fn fixed_claim(&self, claim: usize) -> bool {
+        self.units
+            .iter()
+            .zip(&self.places)
+            .any(|(unit, place)| matches!(place, Place::Fixed(_)) && unit.claims.contains(&claim))
+    }
+
     fn build(
         layout: &[ColumnType],
         entries: Option<&[ExpansionEntry]>,
@@ -740,6 +832,7 @@ impl RingSwitchPlan {
         num_h: usize,
         next_read: &[bool],
         pack: bool,
+        fixed: FixedBlocks,
     ) -> Result<Self, Error> {
         let num_data = layout.len();
         let ops = unit_ops(layout, entries)?;
@@ -752,6 +845,20 @@ impl RingSwitchPlan {
                 UnitOp::Ring(p, _) => rings[p] += 1,
                 UnitOp::Whole(p) => reads[p] += 1,
             }
+        }
+
+        let mut fixed_slot = vec![None; num_data];
+        for (slot, &p) in fixed.columns.iter().enumerate() {
+            let ascending = slot == 0 || fixed.columns[slot - 1] < p;
+
+            if p >= num_data || !ascending {
+                return Err(Error::Protocol {
+                    protocol: "ring_switch_plan",
+                    message: "fixed columns outside the layout or out of ascending order",
+                });
+            }
+
+            fixed_slot[p] = Some(slot);
         }
 
         let expands = rings.iter().any(|&n| n > 0);
@@ -777,6 +884,14 @@ impl RingSwitchPlan {
             }
         }
 
+        for home in &mut b.homes {
+            if let Home::Column(p) = *home
+                && let Some(slot) = fixed_slot[p]
+            {
+                *home = Home::Fixed(slot);
+            }
+        }
+
         if next_read.len() != b.claim {
             return Err(Error::Protocol {
                 protocol: "ring_switch_plan",
@@ -795,6 +910,10 @@ impl RingSwitchPlan {
                 RING_BLIND_BITS,
                 Home::Column(num_data + num_blind),
             );
+        }
+
+        for k in 0..fixed.clocks {
+            b.push(ColumnType::B128, 1, Home::Fixed(fixed.columns.len() + k));
         }
 
         let h_blinds = match num_h > 0 {
@@ -829,7 +948,7 @@ impl RingSwitchPlan {
         let mut placed = vec![false; num_phys];
 
         for p in (num_data..num_phys).chain(0..num_data) {
-            if placed[p] {
+            if placed[p] || fixed_slot.get(p).is_some_and(Option::is_some) {
                 continue;
             }
 
@@ -852,7 +971,7 @@ impl RingSwitchPlan {
         }
 
         let mut bindings = Vec::new();
-        for p in 0..num_data {
+        for p in (0..num_data).filter(|&p| fixed_slot[p].is_none()) {
             if let (Some((ring, first, width)), true) = (b.slots[p], blocks[block_of[p]].len() > 1)
             {
                 for &unit in &b.whole_of[p] {
@@ -872,6 +991,7 @@ impl RingSwitchPlan {
             .zip(&b.homes)
             .map(|(unit, home)| match *home {
                 Home::Column(p) if p < num_data => unit.claims.iter().any(|&c| next_read[c]),
+                Home::Fixed(_) => unit.claims.iter().any(|&c| next_read.get(c) == Some(&true)),
                 _ => true,
             })
             .collect();
@@ -906,6 +1026,7 @@ impl RingSwitchPlan {
             .zip(&b.homes)
             .map(|(unit, home)| match *home {
                 Home::Helper(slot) => Place::Helper(slot),
+                Home::Fixed(slot) => Place::Fixed(slot),
                 Home::Column(p) => {
                     match unit.field == ColumnType::B128 && blocks[block_of[p]].len() > 1 {
                         true => Place::Bound,
@@ -936,6 +1057,7 @@ impl RingSwitchPlan {
             num_blind,
             num_claims: b.claim,
             expands,
+            fixed,
             places,
             blocks,
             bindings,

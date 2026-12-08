@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use core::fmt;
+use hekate_crypto::merkle::MerkleArity;
 
 use crate::errors;
 
@@ -55,7 +56,7 @@ pub enum Error {
     OuterDomainTooLarge { code_len: usize, max_log2: u32 },
 
     /// `log_inv_rate` decodes to no [`CodeRate`]:
-    /// only 1 (rate 1/2) and 2 (rate 1/4) do.
+    /// only 1 (rate 1/2), 2 (rate 1/4) and 3 (rate 1/8) do.
     UnsupportedCodeRate { log_inv_rate: u32 },
 
     /// `fold_arity_log` is 0 or above [`MAX_FOLD_ARITY_LOG`].
@@ -93,6 +94,14 @@ pub enum Error {
     /// Under zero knowledge a tree of committed polynomials
     /// has leaves of one symbol, outside the hiding bound.
     OneSymbolLeaf,
+
+    /// Four-ary trees under zero knowledge: the outer argument
+    /// and the hiding lemmas are argued for binary trees alone.
+    FourAryUnderZeroKnowledge,
+
+    /// Fixed tree under zero knowledge: public polynomials beside
+    /// hidden ones carry no hiding or outer-row argument.
+    FixedTreeUnderZeroKnowledge,
 }
 
 impl fmt::Display for Error {
@@ -116,7 +125,10 @@ impl fmt::Display for Error {
                 "outer code length {code_len} needs a domain above the 2^{max_log2} cap",
             ),
             Self::UnsupportedCodeRate { log_inv_rate } => {
-                write!(f, "code rate 1/2^{log_inv_rate} is not one of 1/2, 1/4")
+                write!(
+                    f,
+                    "code rate 1/2^{log_inv_rate} is not one of 1/2, 1/4, 1/8"
+                )
             }
             Self::FoldArity { fold_arity_log } => write!(
                 f,
@@ -161,6 +173,16 @@ impl fmt::Display for Error {
                 "zero knowledge needs two or more symbols per leaf of every polynomial \
                  tree: raise fold_arity_log or widen the trace",
             ),
+            Self::FourAryUnderZeroKnowledge => write!(
+                f,
+                "four-ary Merkle trees run in base mode only: \
+                 set merkle_arity to Two or zero_knowledge to false",
+            ),
+            Self::FixedTreeUnderZeroKnowledge => write!(
+                f,
+                "the fixed tree runs in base mode only: \
+                 set fixed_tree or zero_knowledge to false",
+            ),
         }
     }
 }
@@ -171,6 +193,7 @@ impl fmt::Display for Error {
 pub enum CodeRate {
     Half = 1,
     Quarter = 2,
+    Eighth = 3,
 }
 
 impl CodeRate {
@@ -190,12 +213,13 @@ impl TryFrom<u32> for CodeRate {
         match log_inv_rate {
             1 => Ok(Self::Half),
             2 => Ok(Self::Quarter),
+            3 => Ok(Self::Eighth),
             _ => Err(Error::UnsupportedCodeRate { log_inv_rate }),
         }
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Config {
     /// Code rate of the fold's RS codewords;
     /// [`Config::prod_at`] derives the query count from it.
@@ -212,6 +236,10 @@ pub struct Config {
     /// [`crate::fold::FoldLayout`] derives the stop under it.
     pub early_stop_vars: usize,
 
+    /// Children per node of every fold tree;
+    /// [`MerkleArity::Four`] runs in base mode only.
+    pub merkle_arity: MerkleArity,
+
     /// Fold layouts and draws whose estimated
     /// bits fall below this are rejected.
     pub min_security_bits: usize,
@@ -222,6 +250,10 @@ pub struct Config {
     /// Blind units, one-time pad and outer
     /// argument on; `false` proves in the clear.
     pub zero_knowledge: bool,
+
+    /// Commits pinned columns and rank clocks in their own
+    /// tree, derived from the program; base mode only.
+    pub fixed_tree: bool,
 }
 
 impl Default for Config {
@@ -251,6 +283,8 @@ impl Config {
             num_queries: fold_floor_queries(bits, code_rate),
             fold_arity_log: 4,
             early_stop_vars: 11,
+            merkle_arity: MerkleArity::Two,
+            fixed_tree: false,
             min_security_bits: bits,
             outer_queries: outer_floor_queries(bits),
             zero_knowledge: true,
@@ -274,8 +308,8 @@ impl Config {
         usize::from(self.zero_knowledge)
     }
 
-    /// Rejects a fold arity outside `1..=MAX_FOLD_ARITY_LOG`
-    /// and an early stop below one fold round.
+    /// Rejects a fold arity outside `1..=MAX_FOLD_ARITY_LOG`, an early stop
+    /// below one fold round, and four-ary or fixed trees under zero knowledge.
     pub fn check_fold(&self) -> errors::Result<()> {
         let arity_log = self.fold_arity_log;
 
@@ -292,6 +326,14 @@ impl Config {
                 fold_arity_log: arity_log,
             }
             .into());
+        }
+
+        if self.zero_knowledge && self.merkle_arity == MerkleArity::Four {
+            return Err(Error::FourAryUnderZeroKnowledge.into());
+        }
+
+        if self.zero_knowledge && self.fixed_tree {
+            return Err(Error::FixedTreeUnderZeroKnowledge.into());
         }
 
         Ok(())
@@ -476,7 +518,11 @@ mod tests {
 
     #[test]
     fn prod_queries_are_fewest_clearing_fold_floor() {
-        for (rate, queries) in [(CodeRate::Half, 262), (CodeRate::Quarter, 130)] {
+        for (rate, queries) in [
+            (CodeRate::Half, 262),
+            (CodeRate::Quarter, 130),
+            (CodeRate::Eighth, 86),
+        ] {
             let t = Config::prod_at(rate).num_queries;
             let log_inv_rate = rate.log_inv_rate() as usize;
 
@@ -488,10 +534,10 @@ mod tests {
 
     #[test]
     fn at_bits_derives_fold_and_outer_queries() {
-        for (bits, half, quarter, outer) in [
-            (100, 205, 102, 121),
-            (128, 262, 130, 155),
-            (220, 531, 325, 266),
+        for (bits, half, quarter, eighth, outer) in [
+            (100, 205, 102, 68, 121),
+            (128, 262, 130, 86, 155),
+            (220, 531, 325, 266, 266),
         ] {
             let config = Config::at_bits(bits, CodeRate::Half);
 
@@ -502,6 +548,7 @@ mod tests {
                 Config::at_bits(bits, CodeRate::Quarter).num_queries,
                 quarter
             );
+            assert_eq!(Config::at_bits(bits, CodeRate::Eighth).num_queries, eighth);
         }
 
         assert_eq!(
@@ -532,7 +579,7 @@ mod tests {
 
     #[test]
     fn unique_query_bits_matches_float_within_one_bit() {
-        for rate in [CodeRate::Half, CodeRate::Quarter] {
+        for rate in [CodeRate::Half, CodeRate::Quarter, CodeRate::Eighth] {
             let inv_rate = rate.inv_rate();
             let per_query = (1.0 + 1.0 / inv_rate as f64) / 2.0;
 
@@ -595,12 +642,12 @@ mod tests {
     }
 
     #[test]
-    fn code_rate_decodes_only_half_and_quarter() {
-        for rate in [CodeRate::Half, CodeRate::Quarter] {
+    fn code_rate_decode() {
+        for rate in [CodeRate::Half, CodeRate::Quarter, CodeRate::Eighth] {
             assert_eq!(CodeRate::try_from(rate.log_inv_rate()), Ok(rate));
         }
 
-        for log_inv_rate in [0, 3, u32::MAX] {
+        for log_inv_rate in [0, 4, u32::MAX] {
             assert_eq!(
                 CodeRate::try_from(log_inv_rate),
                 Err(Error::UnsupportedCodeRate { log_inv_rate })
@@ -611,7 +658,7 @@ mod tests {
     #[test]
     fn johnson_query_bits_matches_float_within_one_bit() {
         let gap = (1.0 + 1.0 / (2 * JOHNSON_MULTIPLICITY) as f64).log2();
-        for rate in [CodeRate::Half, CodeRate::Quarter] {
+        for rate in [CodeRate::Half, CodeRate::Quarter, CodeRate::Eighth] {
             let log_inv_rate = rate.log_inv_rate() as usize;
             let per_query = log_inv_rate as f64 / 2.0 - gap;
 
@@ -631,7 +678,7 @@ mod tests {
     #[test]
     fn johnson_factor_and_list_bound_round_up() {
         let half_m = JOHNSON_MULTIPLICITY as f64 + 0.5;
-        for log_inv_rate in [1, 2] {
+        for log_inv_rate in [1, 2, 3] {
             let rho = 0.5f64.powi(log_inv_rate as i32);
             let factor = (half_m.powi(7) / (3.0 * rho.powf(1.5))).log2().ceil();
             let list = (half_m / rho.sqrt()).ceil();
@@ -644,8 +691,7 @@ mod tests {
     #[test]
     fn johnson_list_bound_covers_counting_bound() {
         let m = JOHNSON_MULTIPLICITY as f64;
-
-        for log_inv_rate in [1, 2] {
+        for log_inv_rate in [1, 2, 3] {
             let rho = 0.5f64.powi(log_inv_rate as i32);
             let alpha = (1.0 + 1.0 / (2.0 * m)) * rho.sqrt();
             let counting = (alpha - rho) / (alpha * alpha - rho);
@@ -659,12 +705,18 @@ mod tests {
     }
 
     #[test]
-    fn johnson_binding_error_clears_floor_through_36_vars() {
+    fn johnson_binding_error_edges() {
         let polys = 64.0f64;
         let m = JOHNSON_MULTIPLICITY as f64;
         let floor = 2f64.powi(-(MIN_PRODUCTION_BITS as i32));
 
-        for rate in [CodeRate::Half, CodeRate::Quarter] {
+        // Largest pool whose summed fold and query terms clear the floor;
+        // 86 queries leave rate 1/8 the least room under 2^-128.
+        for (rate, edge) in [
+            (CodeRate::Half, 36),
+            (CodeRate::Quarter, 36),
+            (CodeRate::Eighth, 32),
+        ] {
             let log_inv_rate = rate.log_inv_rate() as usize;
             let omega = log_inv_rate as f64;
             let queries = Config::prod_at(rate).num_queries as f64;
@@ -682,7 +734,7 @@ mod tests {
                 degrees * 2f64.powi(-256) + per_query.powf(queries)
             };
 
-            for vars in 1..=36 {
+            for vars in 1..=edge {
                 assert!(
                     error(vars as f64) < floor,
                     "rate 1/{}, {vars} vars",
@@ -690,7 +742,11 @@ mod tests {
                 );
             }
 
-            assert!(error(37.0) >= floor, "rate 1/{}", rate.inv_rate());
+            assert!(
+                error((edge + 1) as f64) >= floor,
+                "rate 1/{}",
+                rate.inv_rate()
+            );
         }
     }
 }

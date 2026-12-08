@@ -201,10 +201,12 @@ table Config {
   num_queries: uint32;
   min_security_bits: uint32;
   outer_queries: uint32;
-  zero_knowledge: bool;
   log_inv_rate: uint32;
   fold_arity_log: uint32;
+  merkle_arity_log: uint32;
   early_stop_vars: uint32;
+  zero_knowledge: bool;
+  fixed_tree: bool;
 }
 
 // ===== Top-Level Bundle =====

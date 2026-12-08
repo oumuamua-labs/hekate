@@ -44,6 +44,7 @@ pub mod circuit;
 pub mod constraint;
 pub mod digest;
 pub mod expander;
+pub mod fixed_tree;
 pub mod fold_pool;
 pub mod linearized;
 pub mod outer;

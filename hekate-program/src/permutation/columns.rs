@@ -22,6 +22,14 @@ use super::{
 /// Fractions one Permutation column carries at most.
 const MAX_FRACTIONS: usize = 2;
 
+/// Table's rank clocks, with its first clock
+/// claim when its fixed polynomial commits them.
+#[derive(Clone, Copy, Debug)]
+pub struct TableClocks<'a> {
+    pub clocks: &'a [Option<RankClock>],
+    pub first_claim: Option<usize>,
+}
+
 /// One `h` column of a table: the specs whose fractions
 /// it sums, as indices into the table's spec list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,7 +99,7 @@ impl<F: TowerField + HardwareField> BusFraction<F> {
         width: usize,
         challenges: [Flat<F>; 2],
         point: &SkipPoint<F>,
-        clocks: &[Option<RankClock>],
+        clocks: TableClocks<'_>,
     ) -> errors::Result<Self> {
         let [gamma, beta] = challenges;
 
@@ -119,8 +127,14 @@ impl<F: TowerField + HardwareField> BusFraction<F> {
                     constant += coeff * eval_row_idx_byte_mle::<F>(n, point);
                 }
                 Slot::EmitRank => {
-                    let clock = RankClock::for_spec(clocks, spec_idx)?;
-                    constant += coeff * clock.evaluate(point)?;
+                    let clock = RankClock::for_spec(clocks.clocks, spec_idx)?;
+                    match clocks.first_claim {
+                        Some(first) => {
+                            let rank = clocks.clocks[..spec_idx].iter().flatten().count();
+                            slots.push(((first + rank) as u32, coeff));
+                        }
+                        None => constant += coeff * clock.evaluate(point)?,
+                    }
                 }
             }
         }

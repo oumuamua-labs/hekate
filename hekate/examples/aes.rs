@@ -20,7 +20,6 @@ use hekate_core::trace::{ColumnTrace, TraceBuilder};
 use hekate_program::circuit::{Circuit, CircuitProgram, Col};
 use hekate_program::{Program, ProgramInstance, ProgramWitness};
 use hekate_prover_sys::prove;
-use hekate_verifier::HekateVerifier;
 use rand::{TryRngCore, rngs::OsRng};
 use zeroize::Zeroizing;
 
@@ -193,7 +192,9 @@ fn prove_and_verify<P: Program<F>>(
     let pinned_id = run.audited_id(air);
     let outcome = common::phase_with_mem("Verifying", || {
         let mut vt = Transcript::<H>::new(transcript_label);
-        HekateVerifier::<F, H>::verify(&pinned_id, air, &instance, &proof, &mut vt, &config)
+        common::verify(
+            &pinned_id, air, &instance, &witness, &proof, &mut vt, &config,
+        )
     });
 
     common::result(outcome);
