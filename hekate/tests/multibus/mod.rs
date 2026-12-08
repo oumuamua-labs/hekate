@@ -4,6 +4,8 @@
 
 use hekate::core::config::Config;
 use hekate::core::trace::{ColumnTrace, ColumnType, TraceBuilder};
+use hekate::crypto::DefaultHasher;
+use hekate::crypto::transcript::Transcript;
 use hekate::math::Block256;
 use hekate_core::errors;
 use hekate_core::proofs::InnerProof;
@@ -11,10 +13,13 @@ use hekate_math::Block32;
 use hekate_program::chiplet::ChipletDef;
 use hekate_program::constraint::ConstraintAst;
 use hekate_program::constraint::builder::ConstraintSystem;
+use hekate_program::digest::program_id;
 use hekate_program::permutation::{ChallengeLabel, PermutationCheckSpec, Source};
 use hekate_program::{Air, FixedColumn, Program, ProgramInstance, ProgramWitness};
 use hekate_prover_sys::prove;
-use hekate_testkit::verdict::verify;
+use hekate_verifier::prepared::{Heights, PreparedProgram, VerifierScratch};
+use hekate_verifier::rejection::Rejection;
+use hekate_verifier::{HekateVerifier, Verified};
 
 type F = Block256;
 
@@ -137,11 +142,49 @@ pub fn multibus_proof(
     let proof = prove(LABEL, &air, &instance, &witness, &config, [0xA5; 32], None)
         .expect("multibus baseline prove");
 
-    let outcome = verify(&air, &instance, &config, &proof, LABEL);
-
-    assert_eq!(outcome, Ok(()));
+    verify_multibus(&air, &instance, &config, &proof).expect("multibus baseline verify");
 
     (air, instance, config, proof)
+}
+
+pub fn verify_multibus(
+    air: &MultiBusProgram,
+    instance: &ProgramInstance<F>,
+    config: &Config,
+    proof: &InnerProof<F>,
+) -> Result<Verified, Rejection> {
+    let id = program_id(air).unwrap();
+
+    let mut transcript = Transcript::new(LABEL);
+    match config.fixed_tree {
+        true => {
+            let rows = instance.num_rows();
+            let heights = Heights {
+                main_rows: rows,
+                chiplet_rows: vec![rows; air.chiplet_defs().unwrap().len()],
+            };
+
+            let prepared =
+                PreparedProgram::keyed::<_, DefaultHasher>(air, config, &[heights]).unwrap();
+
+            HekateVerifier::<F, DefaultHasher>::verify_prepared(
+                &id,
+                &prepared,
+                instance,
+                proof,
+                &mut transcript,
+                &mut VerifierScratch::new(),
+            )
+        }
+        false => HekateVerifier::<F, DefaultHasher>::verify(
+            &id,
+            air,
+            instance,
+            proof,
+            &mut transcript,
+            config,
+        ),
+    }
 }
 
 fn multibus_trace(num_vars: usize) -> ColumnTrace {
