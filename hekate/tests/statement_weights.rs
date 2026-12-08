@@ -16,13 +16,15 @@ use hekate_pqc::mlkem::{MlKemCall, MlKemChiplet, MlKemParams};
 use hekate_program::chiplet::ChipletDef;
 use hekate_program::expander::RingSwitchPlan;
 use hekate_program::fold_pool::FoldPool;
-use hekate_program::linearized::RingGadget;
+use hekate_program::linearized::{RingGadget, chain_rows};
 use hekate_program::outer::{
     BusColumnRow, ConsistencyInputs, EvalRecord, LevelRecord, LevelSums, OuterLayout,
     OuterStatement, PRODUCT_SUMCHECK_DEGREE, TableRecord, TableShape, assemble, linear_weights,
     linear_weights_of_rows, statement_rows, table_plan,
 };
-use hekate_program::permutation::{BusFraction, BusKind, Slot, bus_columns, h_planes, plane_basis};
+use hekate_program::permutation::{
+    BusFraction, BusKind, Slot, bus_columns, bus_groups, h_planes, plane_basis,
+};
 use hekate_program::predicate::{LevelEntry, Unknown, level_rounds};
 use hekate_sha2::Sha256Chiplet;
 
@@ -347,17 +349,32 @@ fn reverse_pass_reproduces_assembled_weights_on_shipped_tables() {
         let subfield_units = records.iter().any(|r| r.shape.subfield_units);
         let table_wires: usize = records.iter().map(|r| r.shape.mul_wires()).sum();
 
+        let table_rows: usize = records
+            .iter()
+            .map(|r| {
+                let held = TableShape {
+                    binding_rows: r.bindings.len(),
+                    ..r.shape
+                };
+
+                held.affine_rows()
+            })
+            .sum();
+
         let (eval, next) = eval(subfield_units, base, table_wires as u32);
 
-        let gadget_wires = match subfield_units {
-            true => F::BITS - 1,
-            false => 0,
+        let (gadget_wires, eval_rows) = match subfield_units {
+            true => (F::BITS - 1, 1 + chain_rows::<F>()),
+            false => (0, 1),
         };
+
+        let groups = bus_groups(defs.iter().map(|def| def.statics().specs));
 
         let statement = OuterStatement {
             masked_scalars: next as usize,
             claims: claims as usize,
             mul_wires: table_wires + gadget_wires,
+            affine_rows: table_rows + eval_rows + groups,
         };
 
         let geom = config
