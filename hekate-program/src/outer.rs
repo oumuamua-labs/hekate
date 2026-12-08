@@ -13,7 +13,7 @@ use crate::fold_pool::{FoldPool, PoolTable};
 use crate::linearized::{self, RingGadget, linearized_coeffs};
 use crate::permutation::{
     AlphaSchedule, BusColumn, BusFraction, BusGroup, PermutationCheckSpec, RankClock, Source,
-    TableClocks, bus_columns, bus_draw_events, h_planes, plane_basis,
+    TableClocks, bus_columns, bus_draw_events, bus_groups, h_planes, plane_basis,
 };
 use crate::predicate::{
     AffineRow, ClaimLayout, Form, LevelEntry, PredicateRows, Unknown, WireRole, compile,
@@ -168,6 +168,8 @@ pub struct TableShape {
     /// Hadamard wires of the LogUp terms.
     pub bus_wires: usize,
 
+    pub pins: usize,
+
     /// Levels of the product reduction, and
     /// the sumcheck rounds they run in total.
     pub product_levels: usize,
@@ -180,6 +182,9 @@ pub struct TableShape {
 
     /// Claims of the units that ship a next-row half.
     pub next_claims: usize,
+
+    /// Plane bindings of both halves.
+    pub binding_rows: usize,
 
     /// The lane field a skip may run the constraints in:
     /// GF(2^8) when the AST reads bit columns and
@@ -260,6 +265,7 @@ impl TableShape {
             subfield_units: table.plan.has_subfield_units(),
             whole_blinds: table.plan.whole_blinds(),
             next_claims: table.plan.next_claims(),
+            binding_rows: table.plan.binding_rows(),
             ..self
         }
     }
@@ -306,6 +312,15 @@ impl TableShape {
     /// product level and those of the bus products.
     pub fn mul_wires(&self) -> usize {
         self.product_levels + self.bus_wires
+    }
+
+    /// Counts the table's affine rows, its share of the linear test.
+    pub fn affine_rows(&self) -> usize {
+        2 * self.mul_wires()
+            + self.product_levels.max(1)
+            + self.h_columns()
+            + self.pins
+            + self.binding_rows
     }
 
     fn unleveled<F: TowerField>(
@@ -371,12 +386,14 @@ impl TableShape {
             bus_columns: columns.len(),
             h_planes: h_planes::<F>(),
             bus_wires,
+            pins: statics.fixed.len(),
             product_levels: 0,
             product_rounds: 0,
             expands_bits: plan.expands_bits(),
             subfield_units: plan.has_subfield_units(),
             whole_blinds: 0,
             next_claims: 0,
+            binding_rows: 0,
             skip_lanes: match byte_lanes {
                 true => SkipLanes::Block8,
                 false => SkipLanes::Block16,
@@ -428,23 +445,27 @@ pub struct OuterStatement {
     pub masked_scalars: usize,
     pub claims: usize,
     pub mul_wires: usize,
+    pub affine_rows: usize,
 }
 
 impl OuterStatement {
-    pub fn new<F: TowerField>(shapes: &[TableShape], pool_vars: usize) -> Self {
+    /// Derives the statement of `shapes` and the `groups` bus groups they join.
+    pub fn new<F: TowerField>(shapes: &[TableShape], groups: usize, pool_vars: usize) -> Self {
         let tables: usize = shapes.iter().map(TableShape::masked_scalars).sum();
         let claims: usize = shapes.iter().map(TableShape::claims).sum();
         let wires: usize = shapes.iter().map(TableShape::mul_wires).sum();
+        let rows: usize = shapes.iter().map(TableShape::affine_rows).sum();
 
-        let gadget = match shapes.iter().any(|s| s.subfield_units) {
-            true => F::BITS - 1,
-            false => 0,
+        let (gadget_wires, eval_rows) = match shapes.iter().any(|s| s.subfield_units) {
+            true => (F::BITS - 1, 1 + linearized::chain_rows::<F>()),
+            false => (0, 1),
         };
 
         Self {
             masked_scalars: tables + 2 * pool_vars,
             claims,
-            mul_wires: wires + gadget,
+            mul_wires: wires + gadget_wires,
+            affine_rows: rows + eval_rows + groups,
         }
     }
 
@@ -482,6 +503,13 @@ impl OuterStatement {
         plans.push(table_plan(main, &main_statics, &main_shape, config)?);
         shapes.push(main_shape);
 
+        let groups = bus_groups(
+            chiplets
+                .iter()
+                .map(|def| def.statics().specs)
+                .chain([main_statics.specs]),
+        );
+
         let heights: Vec<(&RingSwitchPlan, usize)> = plans
             .iter()
             .zip(chiplet_num_vars.iter().chain([&main_num_vars]))
@@ -496,7 +524,7 @@ impl OuterStatement {
             .map(|(shape, table)| shape.at(table))
             .collect();
 
-        Ok(Self::new::<F>(&shapes, pool.layout().num_vars()))
+        Ok(Self::new::<F>(&shapes, groups, pool.layout().num_vars()))
     }
 }
 
@@ -706,11 +734,13 @@ pub struct TableRecord<'s, F> {
 
 impl<F: TowerField + HardwareField> TableRecord<'_, F> {
     fn affine_rows(&self) -> usize {
-        2 * self.shape.mul_wires()
-            + self.shape.product_levels.max(1)
-            + self.shape.h_columns()
-            + self.fixed.len()
-            + self.bindings.len()
+        let held = TableShape {
+            pins: self.fixed.len(),
+            binding_rows: self.bindings.len(),
+            ..self.shape
+        };
+
+        held.affine_rows()
     }
 
     fn claim_layout(&self) -> ClaimLayout<'_> {
@@ -1449,6 +1479,13 @@ pub fn assemble<'r, F: TowerField + HardwareField>(
         affine.push(bus_sum_row(endpoints));
     }
 
+    if affine.len() != statement.affine_rows {
+        return Err(errors::Error::Protocol {
+            protocol: "outer",
+            message: "affine row counts do not sum to the statement",
+        });
+    }
+
     Ok(OuterRows { affine, gadgets })
 }
 
@@ -1469,9 +1506,16 @@ pub fn statement_rows<F: TowerField + HardwareField>(
         });
     }
 
-    let tables: usize = records.iter().map(TableRecord::affine_rows).sum();
+    let rows = assembled_rows(records, eval, &bus_endpoints(records));
 
-    Ok(tables + eval_rows(eval) + bus_endpoints(records).len())
+    if rows != statement.affine_rows {
+        return Err(errors::Error::Protocol {
+            protocol: "outer",
+            message: "affine row counts do not sum to the statement",
+        });
+    }
+
+    Ok(rows)
 }
 
 pub fn reachable<F: TowerField>(ast: &ConstraintAst<F>) -> Vec<bool> {
@@ -1926,7 +1970,7 @@ where
     let mut skip_events: u128 = 0;
     let mut sumcheck_events: u128 = 0;
 
-    for (statics, shape) in tables {
+    for (statics, shape) in tables.clone() {
         let terms = AlphaSchedule {
             roots: statics.ast.roots.len(),
             boundary: statics.boundary.len(),
@@ -1973,7 +2017,8 @@ where
 
     let outer = match config.zero_knowledge {
         true => {
-            let statement = OuterStatement::new::<F>(&shapes, pool.layout().num_vars());
+            let groups = bus_groups(tables.map(|(statics, _)| statics.specs));
+            let statement = OuterStatement::new::<F>(&shapes, groups, pool.layout().num_vars());
 
             let geom = config.outer_geom(
                 statement.masked_scalars,
@@ -2238,9 +2283,8 @@ fn weigh_records<'l, F: TraceCompatibleField>(
     scales: &[Flat<F>],
 ) -> errors::Result<Accumulator<'l, F>> {
     let buses = bus_endpoints(records);
-    let tables: usize = records.iter().map(TableRecord::affine_rows).sum();
 
-    if scales.len() != tables + eval_rows(eval) + buses.len() {
+    if scales.len() != assembled_rows(records, eval, &buses) {
         return Err(errors::Error::Protocol {
             protocol: "outer",
             message: "scale count does not match the statement rows",
@@ -2440,6 +2484,16 @@ fn bus_endpoints<'r, F: TowerField>(records: &'r [TableRecord<'_, F>]) -> BusSum
     buses
 }
 
+fn assembled_rows<F: TowerField + HardwareField>(
+    records: &[TableRecord<'_, F>],
+    eval: &EvalRecord<F>,
+    buses: &BusSums<'_, F>,
+) -> usize {
+    let tables: usize = records.iter().map(TableRecord::affine_rows).sum();
+
+    tables + eval_rows(eval) + buses.len()
+}
+
 fn eval_rows<F: TowerField>(eval: &EvalRecord<F>) -> usize {
     match eval.gadget {
         Some(_) => 1 + linearized::chain_rows::<F>(),
@@ -2629,12 +2683,14 @@ mod tests {
             bus_columns: buses,
             h_planes: h_planes::<F>(),
             bus_wires: buses,
+            pins: 0,
             product_levels: 0,
             product_rounds: 0,
             expands_bits: false,
             subfield_units: false,
             whole_blinds: 0,
             next_claims: 0,
+            binding_rows: 0,
             skip_lanes: SkipLanes::Block16,
         }
     }
@@ -3119,6 +3175,7 @@ mod tests {
             masked_scalars: 2048,
             claims: 2048,
             mul_wires: table_wires + F::BITS - 1,
+            affine_rows: assembled_rows(&records, &eval, &bus_endpoints(&records)),
         };
 
         let layout = layout_of(&statement);
@@ -3175,11 +3232,12 @@ mod tests {
             ..plain
         };
 
-        let without = OuterStatement::new::<F>(&[plain, plain], 12);
-        let with = OuterStatement::new::<F>(&[ring, ring], 12);
+        let without = OuterStatement::new::<F>(&[plain, plain], 0, 12);
+        let with = OuterStatement::new::<F>(&[ring, ring], 0, 12);
 
         assert_eq!(ring.mul_wires(), plain.mul_wires());
         assert_eq!(with.mul_wires - without.mul_wires, 255);
+        assert_eq!(with.affine_rows - without.affine_rows, 2 * 255);
     }
 
     #[test]
@@ -3369,7 +3427,7 @@ mod tests {
             ..shape(10, 30, 4, 1)
         };
 
-        let statement = OuterStatement::new::<F>(&[main, chiplet], 12);
+        let statement = OuterStatement::new::<F>(&[main, chiplet], 1, 12);
 
         assert_eq!(
             statement.masked_scalars,
@@ -3377,6 +3435,10 @@ mod tests {
         );
         assert_eq!(statement.claims, main.claims() + chiplet.claims());
         assert_eq!(statement.mul_wires, 40 + 7 + 3);
+        assert_eq!(
+            statement.affine_rows,
+            main.affine_rows() + chiplet.affine_rows() + 1 + 1
+        );
     }
 
     #[test]
@@ -3387,14 +3449,16 @@ mod tests {
         let levels = levels_of(&ast, &[]);
         let record = bus_record(&ast, &levels, 3 + planes, h_masked);
 
-        let statement = OuterStatement {
-            masked_scalars: 32,
-            claims: record.shape.claims(),
-            mul_wires: record.shape.mul_wires(),
-        };
-
         let records = [record];
         let eval = eval_without_gadget();
+
+        let statement = OuterStatement {
+            masked_scalars: 32,
+            claims: records[0].shape.claims(),
+            mul_wires: records[0].shape.mul_wires(),
+            affine_rows: assembled_rows(&records, &eval, &bus_endpoints(&records)),
+        };
+
         let rows = assemble(&records, &eval, &statement).unwrap();
 
         for mul in 0..statement.mul_wires as u32 {
@@ -3511,6 +3575,7 @@ mod tests {
                 masked_scalars: scalars,
                 claims,
                 mul_wires: wires,
+                affine_rows: 0,
             });
 
             assert!(layout.pad_rows * layout.message_len >= scalars);
@@ -3542,6 +3607,7 @@ mod tests {
             masked_scalars: 75,
             claims: 4_000,
             mul_wires: 2_384,
+            affine_rows: 0,
         };
 
         let wires = statement.mul_wires;
@@ -3711,14 +3777,16 @@ mod tests {
                 let mut record = bus_record(&ast, &levels, half, h_masked.clone());
                 record.shape.whole_blinds = whole_blinds;
 
-                let statement = OuterStatement {
-                    masked_scalars: 32,
-                    claims: record.shape.claims(),
-                    mul_wires: record.shape.mul_wires(),
-                };
-
                 let records = [record];
                 let eval = eval_without_gadget();
+
+                let statement = OuterStatement {
+                    masked_scalars: 32,
+                    claims: records[0].shape.claims(),
+                    mul_wires: records[0].shape.mul_wires(),
+                    affine_rows: assembled_rows(&records, &eval, &bus_endpoints(&records)),
+                };
+
                 let rows = assemble(&records, &eval, &statement).unwrap();
 
                 for (j, (&h_pad, &plane_masked)) in pads.iter().zip(&h_masked).enumerate() {
@@ -3809,16 +3877,18 @@ mod tests {
 
             record.shape.product_levels = record.shape.product_levels.saturating_add_signed(delta);
 
+            let records = [record];
+            let eval = eval_without_gadget();
+
             let statement = OuterStatement {
                 masked_scalars: 2048,
                 claims: 2048,
-                mul_wires: record.shape.mul_wires(),
+                mul_wires: records[0].shape.mul_wires(),
+                affine_rows: assembled_rows(&records, &eval, &bus_endpoints(&records)),
             };
 
             let layout = layout_of(&statement);
 
-            let records = [record];
-            let eval = eval_without_gadget();
             let rows = statement_rows(&records, &eval, &statement).unwrap();
             let challenges = linear_challenges(rows);
 
@@ -4137,6 +4207,7 @@ mod tests {
                 masked_scalars,
                 claims,
                 mul_wires,
+                affine_rows: 0,
             };
 
             let chosen = cfg
@@ -4198,16 +4269,17 @@ mod tests {
         assert_eq!(wired(&ast, &[0, 1]), 3);
         assert_eq!(record.shape.product_levels, 1);
 
+        let records = [record];
+        let eval = eval_without_gadget();
+
         let statement = OuterStatement {
             masked_scalars: 2048,
             claims: 2048,
-            mul_wires: record.shape.mul_wires(),
+            mul_wires: records[0].shape.mul_wires(),
+            affine_rows: assembled_rows(&records, &eval, &bus_endpoints(&records)),
         };
 
         let layout = layout_of(&statement);
-
-        let records = [record];
-        let eval = eval_without_gadget();
 
         let rows = statement_rows(&records, &eval, &statement).unwrap();
         let assembled = assemble(&records, &eval, &statement).unwrap();
@@ -4402,22 +4474,49 @@ mod tests {
             let mut record = weighted_record(&ast, &levels, 0, 4, 2, true);
             record.products[cut].entries = &levels[cut][1..];
 
+            let records = [record];
+            let eval = eval_without_gadget();
+
             let statement = OuterStatement {
                 masked_scalars: 2048,
                 claims: 2048,
-                mul_wires: record.shape.mul_wires(),
+                mul_wires: records[0].shape.mul_wires(),
+                affine_rows: assembled_rows(&records, &eval, &bus_endpoints(&records)),
             };
 
             let layout = layout_of(&statement);
 
-            let records = [record];
-            let eval = eval_without_gadget();
             let rows = statement_rows(&records, &eval, &statement).unwrap();
             let challenges = linear_challenges(rows);
 
             let fast =
                 linear_weights(&layout, &statement, &records, &eval, &challenges).map(|_| ());
             let reference = assemble(&records, &eval, &statement).map(|_| ());
+
+            for got in [fast, reference] {
+                match got {
+                    Err(errors::Error::Protocol { message: got, .. }) => assert_eq!(got, message),
+                    _ => panic!("{message}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn miscounted_affine_rows_are_rejected() {
+        let asts = [rich_ast(), linear_ast(), empty_ast()];
+        let levels = statement_levels(&asts);
+        let (records, eval, statement, _) = weighted_statement(&asts, &levels);
+        let message = "affine row counts do not sum to the statement";
+
+        for affine_rows in [statement.affine_rows - 1, statement.affine_rows + 1] {
+            let miscounted = OuterStatement {
+                affine_rows,
+                ..statement
+            };
+
+            let fast = statement_rows(&records, &eval, &miscounted).map(|_| ());
+            let reference = assemble(&records, &eval, &miscounted).map(|_| ());
 
             for got in [fast, reference] {
                 match got {

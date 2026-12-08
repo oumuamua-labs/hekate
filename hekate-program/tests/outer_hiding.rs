@@ -106,6 +106,7 @@ fn outer(mul_wires: usize) -> Outer {
         masked_scalars: MASKED_SCALARS,
         claims: CLAIMS,
         mul_wires,
+        affine_rows: 0,
     };
 
     let geom = Config::dev()

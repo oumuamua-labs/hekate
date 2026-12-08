@@ -12,7 +12,7 @@ use hekate_program::expander::{
     RingMaps, RingSwitchPlan, VirtualExpander, claim_weights, field_bits, field_coeffs, ring_target,
 };
 use hekate_program::fold_pool::{FoldPool, UnitWeights};
-use hekate_program::linearized::{RingGadget, linearized_coeffs};
+use hekate_program::linearized::{RingGadget, chain_rows, linearized_coeffs};
 use hekate_program::outer::{
     EvalInputs, OuterLayout, OuterStatement, eval_record, linear_weights, statement_rows,
 };
@@ -254,6 +254,7 @@ fn claims_swapped_after_ring_challenge_are_rejected() {
         masked_scalars: 1,
         claims: total,
         mul_wires: K::BITS - 1,
+        affine_rows: 1 + chain_rows::<K>(),
     };
 
     let geom = config
