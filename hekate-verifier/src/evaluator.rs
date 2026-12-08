@@ -77,13 +77,14 @@ pub struct EvalVerifyContext<'a, F: HardwareField> {
     pub masked: bool,
 }
 
-/// What the outer argument needs from an accepted
-/// eval sumcheck: `claim_n = fin` on plaintext values.
+/// Outcome of accepted pool eval, `claim_n = fin` on plaintext
+/// values for the outer argument and fold queries for `Verified`.
 pub struct EvalOutcome<F: HardwareField> {
     pub eta: F,
     pub rho: Vec<F>,
     pub r_mix: Vec<F>,
     pub challenges: Vec<Flat<F>>,
+    pub fold_queries: Vec<usize>,
     pub claim_masked: Flat<F>,
     pub fin: Flat<F>,
 }
@@ -300,13 +301,14 @@ where
             masters: &masters,
         };
 
-        fold::verify(layout, claims, proof, transcript)?;
+        let fold_queries = fold::verify(layout, claims, proof, transcript)?;
 
         Ok(EvalOutcome {
             eta: eta_tower,
             rho,
             r_mix,
             challenges: r,
+            fold_queries,
             claim_masked: sumcheck_final_eval,
             fin,
         })
