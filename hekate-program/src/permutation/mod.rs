@@ -16,8 +16,8 @@ mod columns;
 mod rank;
 
 pub use columns::{
-    BusColumn, BusFraction, BusGroup, TableClocks, bus_columns, bus_draw_events, bus_tag,
-    flat_planes, h_planes, key_schedule, lookup_weight, plane_basis,
+    BusColumn, BusFraction, BusGroup, TableClocks, bus_columns, bus_draw_events, bus_groups,
+    bus_tag, flat_planes, h_planes, key_schedule, lookup_weight, plane_basis,
 };
 pub use rank::{
     OMEGA, OMEGA_ORDER, RankClock, RankTable, TableHeight, rank_clocks, validate_ordered_buses,

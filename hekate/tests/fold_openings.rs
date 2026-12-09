@@ -5,13 +5,22 @@
 mod multibus;
 
 use hekate::core::config::Config;
+use hekate::crypto::merkle::{MerkleTree, Tag, hash_symbol_leaf};
 use hekate::crypto::{DefaultHasher, Digest, Hasher};
 use hekate::math::Block256;
 use hekate_core::errors::Error;
+use hekate_core::fold::{PolyKind, TreeKind};
 use hekate_math::TowerField;
+use hekate_program::chiplet::ChipletDef;
+use hekate_program::expander::RingSwitchPlan;
+use hekate_program::fixed_tree::{FixedSource, FixedTree};
+use hekate_program::fold_pool::FoldPool;
+use hekate_program::outer::{TableParts, TableShape, table_plan};
+use hekate_program::permutation::{RankTable, TableHeight, rank_clocks};
+use hekate_program::{Air, Program};
 use hekate_testkit::verdict::verify;
 use hekate_verifier::rejection::{FoldStage, PoolStage, Rejection};
-use multibus::{LABEL, cfg, multibus_proof};
+use multibus::{LABEL, MultiBusProgram, cfg, multibus_proof, verify_multibus};
 
 type F = Block256;
 
@@ -24,6 +33,77 @@ fn layer_gap_cfg() -> Config {
         num_queries: 5,
         ..cfg()
     }
+}
+
+/// Builds the pool `air` proves into,
+/// every table at `num_vars` variables.
+fn fold_pool(air: &MultiBusProgram, num_vars: usize, config: &Config) -> FoldPool {
+    let defs = air.chiplet_defs().unwrap();
+
+    let mut plans = Vec::with_capacity(defs.len() + 1);
+    for def in &defs {
+        let statics = def.statics();
+        let shape = TableShape::from_air(def, &statics).unwrap();
+
+        plans.push(table_plan(def, &statics, &shape, config).unwrap());
+    }
+
+    let parts = TableParts::of(air);
+    let statics = parts.statics();
+    let shape = TableShape::from_air(air, &statics).unwrap();
+
+    plans.push(table_plan(air, &statics, &shape, config).unwrap());
+
+    let heights: Vec<(&RingSwitchPlan, usize)> =
+        plans.iter().map(|plan| (plan, num_vars)).collect();
+
+    FoldPool::new(&heights, config).unwrap()
+}
+
+/// Derives the fixed root `air`'s keyed verifier holds, every table at `num_vars` variables.
+fn fixed_root(air: &MultiBusProgram, pool: &FoldPool, num_vars: usize) -> Vec<u8> {
+    let main = ChipletDef::from_main_table(air).unwrap();
+    let defs = air.chiplet_defs().unwrap();
+
+    let main_rank = RankTable {
+        specs: &main.permutation_checks,
+        fixed: main.pins(),
+        height: TableHeight::Main(num_vars),
+    };
+
+    let tables: Vec<RankTable<'_, F>> = [main_rank]
+        .into_iter()
+        .chain(defs.iter().map(|def| RankTable {
+            specs: &def.permutation_checks,
+            fixed: def.pins(),
+            height: TableHeight::Chiplet(Some(num_vars)),
+        }))
+        .collect();
+
+    let clocks = rank_clocks(&tables).unwrap();
+
+    let sources: Vec<FixedSource<'_, F>> = defs
+        .iter()
+        .zip(&clocks[1..])
+        .map(|(def, clocks)| FixedSource {
+            layout: Air::<F>::column_layout(def),
+            expander: Air::<F>::virtual_expander(def),
+            pins: def.pins(),
+            clocks,
+        })
+        .chain([FixedSource {
+            layout: Air::<F>::column_layout(&main),
+            expander: Air::<F>::virtual_expander(&main),
+            pins: main.pins(),
+            clocks: &clocks[0],
+        }])
+        .collect();
+
+    FixedTree::<DefaultHasher>::root(pool, &sources)
+        .unwrap()
+        .unwrap()
+        .as_ref()
+        .to_vec()
 }
 
 #[test]
@@ -192,4 +272,84 @@ fn eval_skip_round_rejected() {
     let outcome = verify(&air, &instance, &config, &proof, LABEL);
 
     assert_eq!(outcome, Err(Rejection::PoolEval(PoolStage::Degree)));
+}
+
+#[test]
+fn opened_paths_verify_alone() {
+    for (zero_knowledge, fixed_tree) in [(false, false), (true, false), (false, true)] {
+        let (air, instance, config, proof) = multibus_proof(Config {
+            zero_knowledge,
+            fixed_tree,
+            ..cfg()
+        });
+
+        let verified = verify_multibus(&air, &instance, &config, &proof).unwrap();
+
+        let num_vars = instance.num_rows().trailing_zeros() as usize;
+        let pool = fold_pool(&air, num_vars, &config);
+        let fixed = fixed_tree.then(|| fixed_root(&air, &pool, num_vars));
+        let layout = pool.layout();
+        let queries = verified.fold_queries();
+        let eval = &proof.eval_proof;
+
+        let commits_fixed = layout
+            .trees()
+            .iter()
+            .any(|tree| matches!(tree.kind, TreeKind::Polys(PolyKind::Fixed)));
+
+        assert_eq!(commits_fixed, fixed_tree);
+        assert_eq!(queries.len(), layout.num_queries());
+        assert_eq!(layout.trees().len(), eval.openings.len());
+
+        for (tree, opening) in layout.trees().iter().zip(&eval.openings) {
+            let (root, tag) = match tree.kind {
+                TreeKind::Polys(PolyKind::Trace) => (proof.trace_root.as_slice(), Tag::PoolLeaf),
+                TreeKind::Polys(PolyKind::Helper | PolyKind::Mask) => {
+                    (proof.h_root.as_deref().unwrap(), Tag::PoolLeaf)
+                }
+                TreeKind::Polys(PolyKind::Fixed) => (fixed.as_deref().unwrap(), Tag::PoolLeaf),
+                TreeKind::Round(c) => (
+                    &eval.round_roots[(c - 1) * NODE_BYTES..c * NODE_BYTES],
+                    Tag::RoundLeaf,
+                ),
+            };
+
+            let root = <DefaultHasher as Hasher>::Digest::from_slice(root).unwrap();
+            let positions = layout.opened_positions(tree.open_round, queries).unwrap();
+
+            let leaves: Vec<_> = positions
+                .iter()
+                .zip(opening.leaves.chunks_exact(tree.leaf_bytes))
+                .map(|(&index, leaf)| (index, hash_symbol_leaf::<DefaultHasher>([leaf], tag)))
+                .collect();
+
+            let expansion = MerkleTree::<F, DefaultHasher>::expand_batch(
+                &root,
+                1 << tree.depth,
+                queries.len(),
+                &leaves,
+                &opening.multiproof,
+                layout.merkle_arity(),
+            )
+            .unwrap();
+
+            let opened: Vec<usize> = expansion.paths().map(|(index, _)| index).collect();
+
+            assert_eq!(opened, positions, "{:?}", tree.kind);
+
+            for ((index, path), &(_, leaf)) in expansion.paths().zip(&leaves) {
+                assert!(
+                    MerkleTree::<F, DefaultHasher>::verify(
+                        &root,
+                        leaf,
+                        index,
+                        path,
+                        layout.merkle_arity()
+                    ),
+                    "{:?} leaf {index}",
+                    tree.kind
+                );
+            }
+        }
+    }
 }

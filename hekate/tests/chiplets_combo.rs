@@ -180,16 +180,15 @@ fn chiplets_integration() {
     let mut verifier_transcript = Transcript::<H>::new(b"ChipletTestRefactored");
     let pinned_id = program_id(&air).unwrap();
 
-    let result = HekateVerifier::<F, H>::verify(
+    HekateVerifier::<F, H>::verify(
         &pinned_id,
         &air,
         &instance,
         &proof,
         &mut verifier_transcript,
         &config,
-    );
-
-    assert_eq!(result, Ok(()));
+    )
+    .unwrap();
 
     // 3. Bus Consistency
     // Both spec endpoints share a single bus_id on the main trace.

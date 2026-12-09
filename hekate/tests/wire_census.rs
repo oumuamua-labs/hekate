@@ -361,17 +361,15 @@ fn every_scalar_of_bus_free_proof_is_accounted() {
     .unwrap();
 
     let mut vt = Transcript::<H>::new(b"Census_Step");
-    assert_eq!(
-        HekateVerifier::<F, H>::verify(
-            &program_id(&air).unwrap(),
-            &air,
-            &instance,
-            &proof,
-            &mut vt,
-            &config()
-        ),
-        Ok(())
-    );
+    HekateVerifier::<F, H>::verify(
+        &program_id(&air).unwrap(),
+        &air,
+        &instance,
+        &proof,
+        &mut vt,
+        &config(),
+    )
+    .unwrap();
 
     let counted = census(&proof);
 
@@ -438,17 +436,15 @@ fn every_scalar_of_bus_proof_is_accounted() {
     .unwrap();
 
     let mut vt = Transcript::<H>::new(b"Census_Ram");
-    assert_eq!(
-        HekateVerifier::<F, H>::verify(
-            &program_id(&air).unwrap(),
-            &air,
-            &instance,
-            &proof,
-            &mut vt,
-            &config()
-        ),
-        Ok(())
-    );
+    HekateVerifier::<F, H>::verify(
+        &program_id(&air).unwrap(),
+        &air,
+        &instance,
+        &proof,
+        &mut vt,
+        &config(),
+    )
+    .unwrap();
 
     let counted = census(&proof);
     let budget = pad_budget(&air, &[NUM_VARS]);
@@ -521,17 +517,15 @@ fn every_scalar_of_virtually_packed_proof_is_accounted() {
     .unwrap();
 
     let mut vt = Transcript::<H>::new(b"Census_Keccak");
-    assert_eq!(
-        HekateVerifier::<F, H>::verify(
-            &program_id(&air).unwrap(),
-            &air,
-            &instance,
-            &proof,
-            &mut vt,
-            &config()
-        ),
-        Ok(())
-    );
+    HekateVerifier::<F, H>::verify(
+        &program_id(&air).unwrap(),
+        &air,
+        &instance,
+        &proof,
+        &mut vt,
+        &config(),
+    )
+    .unwrap();
 
     let counted = census(&proof);
 

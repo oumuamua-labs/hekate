@@ -1192,16 +1192,15 @@ fn logup_bus_happy_path() {
     let mut verifier_transcript = Transcript::<H>::new(b"LogUp_Happy");
     let pinned_id = program_id(&air).unwrap();
 
-    let outcome = HekateVerifier::<F, H>::verify(
+    HekateVerifier::<F, H>::verify(
         &pinned_id,
         &air,
         &instance,
         &proof,
         &mut verifier_transcript,
         &config,
-    );
-
-    assert_eq!(outcome, Ok(()));
+    )
+    .unwrap();
 }
 
 /// Divergent multisets -> paired logUp

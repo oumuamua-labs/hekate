@@ -72,7 +72,7 @@ fn prove_and_verify<P: Program<F>>(
     let mut vt = Transcript::<H>::new(b"ChipletBuses");
     let pinned_id = program_id(air).unwrap();
 
-    HekateVerifier::<F, H>::verify(&pinned_id, air, instance, &proof, &mut vt, config)
+    HekateVerifier::<F, H>::verify(&pinned_id, air, instance, &proof, &mut vt, config).map(|_| ())
 }
 
 fn verify_both_modes<P: Program<F> + Sync>(

@@ -14,6 +14,7 @@ use hekate_program::chiplet::ChipletDef;
 use hekate_program::expander::RingSwitchPlan;
 use hekate_program::fold_pool::FoldPool;
 use hekate_program::outer::{OuterStatement, TableShape, table_plan};
+use hekate_program::permutation::bus_groups;
 use hekate_program::{Air, FixedColumn};
 use hekate_sha2::Sha256Chiplet;
 
@@ -154,7 +155,8 @@ fn shipped_tables_fit_outer_statement() {
         .map(|(shape, layout)| shape.at(layout))
         .collect();
 
-    let statement = OuterStatement::new::<F>(&shapes, pool.layout().num_vars());
+    let groups = bus_groups(defs.iter().map(|def| def.statics().specs));
+    let statement = OuterStatement::new::<F>(&shapes, groups, pool.layout().num_vars());
 
     let per_table: Vec<String> = labels
         .iter()

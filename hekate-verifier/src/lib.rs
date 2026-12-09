@@ -8,8 +8,9 @@
 //! the pinned program id, and the prover's `Config` and transcript label.
 //!
 //! [`HekateVerifier::verify_prepared`] and [`HekateVerifier::verify_batch`]
-//! serve many proofs of one [`prepared::PreparedProgram`]. Only `Ok(())`
-//! accepts a proof; a [`rejection::Rejection`] names the check that failed.
+//! serve many proofs of one [`prepared::PreparedProgram`]. Only `Ok`, with
+//! its [`Verified`], accepts a proof; a [`rejection::Rejection`] names the
+//! check that failed.
 //!
 //! - [Verifier Logic][verifier]: the checks in order and reading the result
 //! - [Zero Knowledge][zk]
@@ -62,7 +63,7 @@ use hekate_program::outer::{
 };
 use hekate_program::permutation::{
     self, AlphaSchedule, BusFraction, PermutationCheckSpec, RankClock, TableClocks, bus_columns,
-    plane_basis, rank_clocks,
+    bus_groups, plane_basis, rank_clocks,
 };
 use hekate_program::predicate::{LevelEntry, level_rounds};
 use hekate_program::{
@@ -135,6 +136,20 @@ struct LogUpContext<'a, F> {
     lookup_bus_points: &'a BTreeMap<String, Vec<F>>,
 }
 
+/// Accepted verification of one proof.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Verified {
+    fold_queries: Vec<usize>,
+}
+
+impl Verified {
+    /// Returns the fold's queries in draw order, which
+    /// `FoldLayout::opened_positions` maps to each tree's leaves.
+    pub fn fold_queries(&self) -> &[usize] {
+        &self.fold_queries
+    }
+}
+
 /// The main Hekate Verifier for AIR circuits.
 pub struct HekateVerifier<F, H> {
     _marker: PhantomData<(F, H)>,
@@ -164,7 +179,7 @@ where
         proof: &InnerProof<F>,
         transcript: &mut Transcript<H>,
         config: &Config,
-    ) -> Result<(), Rejection> {
+    ) -> Result<Verified, Rejection> {
         let prepared = trace_span!("prepare")
             .in_scope(|| PreparedProgram::new(program, config))
             .map_err(Rejection::Program)?;
@@ -187,7 +202,7 @@ where
         prepared: &PreparedProgram<F>,
         label: &'static [u8],
         proofs: &[(&ProgramInstance<F>, &InnerProof<F>)],
-    ) -> Vec<Result<(), Rejection>> {
+    ) -> Vec<Result<Verified, Rejection>> {
         let verify =
             |scratch: &mut VerifierScratch<F>,
              &(instance, proof): &(&ProgramInstance<F>, &InnerProof<F>)| {
@@ -233,7 +248,7 @@ where
         proof: &InnerProof<F>,
         transcript: &mut Transcript<H>,
         scratch: &mut VerifierScratch<F>,
-    ) -> Result<(), Rejection> {
+    ) -> Result<Verified, Rejection> {
         let config = &prepared.config;
         let actual = prepared.program_id;
 
@@ -567,8 +582,9 @@ where
         // =========================================================
         if let Some(mut cursor) = pad_cursor {
             let shapes: Vec<TableShape> = checked.iter().map(|t| *t.view.shape).collect();
+            let groups = bus_groups(checked.iter().map(|t| t.view.statics.specs));
             let statement = trace_span!("outer_statement")
-                .in_scope(|| OuterStatement::new::<F>(&shapes, pool.layout().num_vars()));
+                .in_scope(|| OuterStatement::new::<F>(&shapes, groups, pool.layout().num_vars()));
             let first_wire = shapes.iter().map(TableShape::mul_wires).sum::<usize>() as u32;
 
             let eval =
@@ -578,7 +594,7 @@ where
 
             Self::verify_products(&mut records, &checked, proof, transcript, &mut cursor)?;
 
-            return outer::verify_outer(
+            outer::verify_outer(
                 proof,
                 pad_root.as_ref(),
                 claims_root.as_ref(),
@@ -589,7 +605,11 @@ where
                 &eval,
                 cursor,
                 scratch,
-            );
+            )?;
+
+            return Ok(Verified {
+                fold_queries: outcome.fold_queries,
+            });
         }
 
         let _bus_sum = trace_span!("bus_sum").entered();
@@ -607,7 +627,9 @@ where
 
         logup::check_bus_sum_matching(&columns)?;
 
-        Ok(())
+        Ok(Verified {
+            fold_queries: outcome.fold_queries,
+        })
     }
 
     /// PHASE 2:

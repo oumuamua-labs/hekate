@@ -299,7 +299,10 @@ fn run_seed(seed: u64) {
     let mut t = Transcript::<H>::new(DOMAIN);
     let honest = HekateVerifier::<F, H>::verify(&pinned, &air, &instance, &proof, &mut t, &config);
 
-    assert_eq!(honest, Ok(()), "seed {seed}: honest proof rejected");
+    assert!(
+        honest.is_ok(),
+        "seed {seed}: honest proof rejected: {honest:?}"
+    );
 
     let delta = F::from(((rng.next() as u32) | 1) as u128);
     let forged = ProgramInstance::new(num_rows, vec![public_value + delta]);

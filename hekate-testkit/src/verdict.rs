@@ -100,6 +100,7 @@ pub fn verify(
         &mut transcript,
         config,
     )
+    .map(|_| ())
 }
 
 fn with_mode(base: &Config, zero_knowledge: bool) -> Config {

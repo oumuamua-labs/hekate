@@ -271,28 +271,26 @@ fn seed_nondeterminism() {
     assert_ne!(leaves_a, leaves_b, "Opened leaves must differ");
 
     let mut vt_a = Transcript::<H>::new(b"ZK_Seed");
-    let outcome_a = HekateVerifier::<F, H>::verify(
+    HekateVerifier::<F, H>::verify(
         &program_id(&air).unwrap(),
         &air,
         &instance,
         &proof_a,
         &mut vt_a,
         &config_a,
-    );
-
-    assert_eq!(outcome_a, Ok(()), "Proof A must verify");
+    )
+    .expect("Proof A must verify");
 
     let mut vt_b = Transcript::<H>::new(b"ZK_Seed");
-    let outcome_b = HekateVerifier::<F, H>::verify(
+    HekateVerifier::<F, H>::verify(
         &program_id(&air).unwrap(),
         &air,
         &instance,
         &proof_b,
         &mut vt_b,
         &config_b,
-    );
-
-    assert_eq!(outcome_b, Ok(()), "Proof B must verify");
+    )
+    .expect("Proof B must verify");
 }
 
 #[test]
@@ -599,46 +597,37 @@ fn algebraic_and_evaluation_perfect_hiding() {
     // Verifier successfully reconstructs P(0) from 0
     // and validates the proof.
     let mut vt1 = Transcript::<H>::new(b"ZK_Hiding");
-    assert_eq!(
-        HekateVerifier::<F, H>::verify(
-            &program_id(&air).unwrap(),
-            &air,
-            &instance,
-            &p_no_zk,
-            &mut vt1,
-            &config_no_zk,
-        ),
-        Ok(()),
-        "No-ZK proof failed to verify"
-    );
+    HekateVerifier::<F, H>::verify(
+        &program_id(&air).unwrap(),
+        &air,
+        &instance,
+        &p_no_zk,
+        &mut vt1,
+        &config_no_zk,
+    )
+    .expect("No-ZK proof failed to verify");
 
     let mut vt2 = Transcript::<H>::new(b"ZK_Hiding");
-    assert_eq!(
-        HekateVerifier::<F, H>::verify(
-            &program_id(&air).unwrap(),
-            &air,
-            &instance,
-            &p_zk_a,
-            &mut vt2,
-            &config_zk,
-        ),
-        Ok(()),
-        "ZK proof A failed to verify"
-    );
+    HekateVerifier::<F, H>::verify(
+        &program_id(&air).unwrap(),
+        &air,
+        &instance,
+        &p_zk_a,
+        &mut vt2,
+        &config_zk,
+    )
+    .expect("ZK proof A failed to verify");
 
     let mut vt3 = Transcript::<H>::new(b"ZK_Hiding");
-    assert_eq!(
-        HekateVerifier::<F, H>::verify(
-            &program_id(&air).unwrap(),
-            &air,
-            &instance,
-            &p_zk_b,
-            &mut vt3,
-            &config_zk,
-        ),
-        Ok(()),
-        "ZK proof B failed to verify"
-    );
+    HekateVerifier::<F, H>::verify(
+        &program_id(&air).unwrap(),
+        &air,
+        &instance,
+        &p_zk_b,
+        &mut vt3,
+        &config_zk,
+    )
+    .expect("ZK proof B failed to verify");
 
     // GUARANTEE 2:
     // Polynomial Obfuscation
@@ -746,17 +735,15 @@ fn point_evaluation_claims_vs_mle(zero_knowledge: bool) -> Vec<(ClaimVsMle, Opti
     let proof = prove(b"ZK_Hiding", &air, &instance, &witness, &config, seed, None).unwrap();
 
     let mut vt = Transcript::<H>::new(b"ZK_Hiding");
-    assert_eq!(
-        HekateVerifier::<F, H>::verify(
-            &program_id(&air).unwrap(),
-            &air,
-            &instance,
-            &proof,
-            &mut vt,
-            &config,
-        ),
-        Ok(())
-    );
+    HekateVerifier::<F, H>::verify(
+        &program_id(&air).unwrap(),
+        &air,
+        &instance,
+        &proof,
+        &mut vt,
+        &config,
+    )
+    .unwrap();
 
     let (r_final, claims) = &proof.main_point_evaluation;
     let num_cols = air.num_columns();
@@ -1334,18 +1321,15 @@ fn chiplet_pipeline_witness_isolation() {
     .expect("ZK proof generation must succeed");
 
     let mut vt_zk = Transcript::<H>::new(b"ChipletWitnessIsolation");
-    assert_eq!(
-        HekateVerifier::<F, H>::verify(
-            &program_id(&air).unwrap(),
-            &air,
-            &instance,
-            &proof_zk,
-            &mut vt_zk,
-            &config_zk,
-        ),
-        Ok(()),
-        "ZK proof must verify",
-    );
+    HekateVerifier::<F, H>::verify(
+        &program_id(&air).unwrap(),
+        &air,
+        &instance,
+        &proof_zk,
+        &mut vt_zk,
+        &config_zk,
+    )
+    .expect("ZK proof must verify");
 
     let leaked_zk = scan_openings(&proof_zk);
     assert!(

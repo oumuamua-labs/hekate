@@ -191,10 +191,7 @@ fn virtual_packing_claims_root_corruption_rejected() {
     let mut vt = Transcript::<H>::new(b"VirtualPackEvalForgery");
     let pinned_id = program_id(&air).unwrap();
 
-    let outcome =
-        HekateVerifier::<F, H>::verify(&pinned_id, &air, &instance, &proof, &mut vt, &config);
-
-    assert_eq!(outcome, Ok(()));
+    HekateVerifier::<F, H>::verify(&pinned_id, &air, &instance, &proof, &mut vt, &config).unwrap();
 
     // Corrupt the root over the virtual column evaluations
     proof.outer.as_mut().unwrap().claims_root[0] ^= 1;
@@ -244,12 +241,10 @@ fn virtual_expansion_witness_isolation() {
     let mut vt_zk = Transcript::<H>::new(b"VirtualPackWitnessIsolation");
     let pinned_id = program_id(&air).unwrap();
 
-    assert_eq!(
-        HekateVerifier::<F, H>::verify(
-            &pinned_id, &air, &instance, &proof_zk, &mut vt_zk, &config_zk
-        ),
-        Ok(())
-    );
+    HekateVerifier::<F, H>::verify(
+        &pinned_id, &air, &instance, &proof_zk, &mut vt_zk, &config_zk,
+    )
+    .unwrap();
 
     assert!(
         !scan_openings(&proof_zk),

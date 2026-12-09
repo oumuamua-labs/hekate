@@ -11,9 +11,9 @@ use hekate_crypto::{Digest, Hasher};
 use hekate_math::{BinaryFieldExtras, HardwareField, PackableField, TowerField};
 use hekate_program::digest::{ProgramId, program_id, program_id_hex};
 use hekate_program::{Program, ProgramInstance, ProgramWitness};
-use hekate_verifier::HekateVerifier;
 use hekate_verifier::prepared::{Heights, PreparedProgram, VerifierScratch};
 use hekate_verifier::rejection::Rejection;
+use hekate_verifier::{HekateVerifier, Verified};
 use std::time::Instant;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
@@ -324,11 +324,11 @@ where
     segment_sz
 }
 
-pub fn result(outcome: Result<(), Rejection>) {
+pub fn result(outcome: Result<Verified, Rejection>) {
     println!("==================================================");
 
     match outcome {
-        Ok(()) => println!("SUCCESS"),
+        Ok(_) => println!("SUCCESS"),
         Err(rejection) => {
             println!("FAILURE: {rejection}");
             std::process::exit(1);
@@ -346,7 +346,7 @@ pub fn verify<F, H, P>(
     proof: &InnerProof<F>,
     transcript: &mut Transcript<H>,
     config: &Config,
-) -> Result<(), Rejection>
+) -> Result<Verified, Rejection>
 where
     F: HardwareField + PackableField + TraceCompatibleField + BinaryFieldExtras + From<u128>,
     H: Hasher,

@@ -123,6 +123,7 @@ fn verdict_without_preflight(
         &mut vt,
         &config,
     )
+    .map(|_| ())
 }
 
 fn assert_rejected_at_compare(st: &Pkcs1Statement, witness: ProgramWitness<F, ColumnTrace>) {

@@ -809,6 +809,13 @@ impl RingSwitchPlan {
             .collect()
     }
 
+    pub fn binding_rows(&self) -> usize {
+        self.bindings
+            .iter()
+            .map(|b| 1 + usize::from(self.next_slots[self.units[b.unit].claims[0]].is_some()))
+            .sum()
+    }
+
     /// Returns the first rank clock's claim, the clocks
     /// following it in turn; `None` without clocks.
     pub fn first_clock_claim(&self) -> Option<usize> {

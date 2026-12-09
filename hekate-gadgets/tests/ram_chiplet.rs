@@ -155,16 +155,15 @@ fn ram_cpu_linking() {
     let mut verifier_transcript = Transcript::<H>::new(b"RAM_E2E");
     let pinned_id = program_id(&air).unwrap();
 
-    let result = HekateVerifier::<F, H>::verify(
+    HekateVerifier::<F, H>::verify(
         &pinned_id,
         &air,
         &instance,
         &proof,
         &mut verifier_transcript,
         &config,
-    );
-
-    assert_eq!(result, Ok(()));
+    )
+    .unwrap();
 
     // 4. Check Bus Consistency
     // `verify()` above has already run

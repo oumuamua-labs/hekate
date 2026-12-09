@@ -285,16 +285,15 @@ fn valid_halt_trace_passes() {
     let mut verifier_transcript = Transcript::<H>::new(b"phase1_test");
     let pinned_id = program_id(&air).unwrap();
 
-    let result = HekateVerifier::<F, H>::verify(
+    HekateVerifier::<F, H>::verify(
         &pinned_id,
         &air,
         &instance,
         &proof,
         &mut verifier_transcript,
         &config,
-    );
-
-    assert_eq!(result, Ok(()));
+    )
+    .unwrap();
 }
 
 // =======================================================================

@@ -107,7 +107,7 @@ pub fn verify<F, H>(
     claims: FoldClaims<'_, F, H>,
     proof: &FoldEvalProof<F>,
     transcript: &mut Transcript<H>,
-) -> Result<(), Rejection>
+) -> Result<Vec<usize>, Rejection>
 where
     F: TowerField + HardwareField + BinaryFieldExtras + TraceCompatibleField,
     H: Hasher,
@@ -238,11 +238,9 @@ where
         }
     }
 
-    let mut final_positions: Vec<usize> =
-        queries.iter().map(|&q| q >> (a * (rounds - 1))).collect();
-
-    final_positions.sort_unstable();
-    final_positions.dedup();
+    let final_positions = layout
+        .opened_positions(rounds, &queries)
+        .ok_or(malformed("fold layout has no round"))?;
 
     let final_code = kernel.encode_final(&final_layer, &final_positions)?;
 
@@ -331,7 +329,7 @@ where
         }
     }
 
-    Ok(())
+    Ok(queries)
 }
 
 fn open_tree<'p, F, H>(
@@ -346,12 +344,12 @@ where
     F: TowerField,
     H: Hasher,
 {
-    let shift = layout.arity_log() * (tree.open_round - 1);
-
-    let mut distinct: Vec<usize> = queries.iter().map(|&q| q >> shift).collect();
-
-    distinct.sort_unstable();
-    distinct.dedup();
+    let (Some(shift), Some(distinct)) = (
+        layout.query_shift(tree.open_round),
+        layout.opened_positions(tree.open_round, queries),
+    ) else {
+        return Err(malformed("tree opens outside the fold rounds").into());
+    };
 
     let leaf_bytes = tree.leaf_bytes;
 

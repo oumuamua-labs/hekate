@@ -124,16 +124,15 @@ fn air_fib_e2e() {
     .unwrap();
 
     let mut verifier_transcript = Transcript::<H>::new(b"FibAir_E2E");
-    let result = HekateVerifier::<F, H>::verify(
+    HekateVerifier::<F, H>::verify(
         &program_id(&air).unwrap(),
         &air,
         &instance,
         &proof,
         &mut verifier_transcript,
         &config,
-    );
-
-    assert_eq!(result, Ok(()));
+    )
+    .unwrap();
 }
 
 #[test]
@@ -242,16 +241,15 @@ fn zk_air_happy_path() {
     .unwrap();
 
     let mut verifier_transcript = Transcript::<H>::new(b"FibAir_ZK");
-    let outcome = HekateVerifier::<F, H>::verify(
+    HekateVerifier::<F, H>::verify(
         &program_id(&air).unwrap(),
         &air,
         &instance,
         &proof,
         &mut verifier_transcript,
         &config,
-    );
-
-    assert_eq!(outcome, Ok(()));
+    )
+    .unwrap();
 }
 
 #[test]
@@ -300,7 +298,8 @@ fn prepared_verify_matches_verify_across_reuse() {
                 &proof,
                 &mut Transcript::<H>::new(b"FibAir_Prepared"),
                 &config,
-            );
+            )
+            .map(|_| ());
 
             let reused = HekateVerifier::<F, H>::verify_prepared(
                 &id,
@@ -309,7 +308,8 @@ fn prepared_verify_matches_verify_across_reuse() {
                 &proof,
                 &mut Transcript::<H>::new(b"FibAir_Prepared"),
                 &mut scratch,
-            );
+            )
+            .map(|_| ());
 
             assert_eq!(fresh, expected, "2^{num_vars}");
             assert_eq!(reused, expected, "2^{num_vars}");
@@ -407,7 +407,11 @@ fn verify_batch_rejects_exactly_forged_position() {
                 false => Ok(()),
             };
 
-            assert_eq!(*result, expected, "forged at {bad}, item {i}");
+            assert_eq!(
+                result.clone().map(|_| ()),
+                expected,
+                "forged at {bad}, item {i}"
+            );
         }
     }
 }
@@ -460,7 +464,12 @@ proptest! {
             &config,
         );
 
-        prop_assert_eq!(outcome, Ok(()), "Program verification failed for num_vars={}", num_vars);
+        prop_assert!(
+            outcome.is_ok(),
+            "Program verification failed for num_vars={}: {:?}",
+            num_vars,
+            outcome
+        );
     }
 }
 
@@ -498,6 +507,7 @@ fn quarter_rate_proof_verifies_at_derived_count() {
             &mut Transcript::<H>::new(b"FibAir_Quarter"),
             config,
         )
+        .map(|_| ())
     };
 
     assert_eq!(verify(&quarter), Ok(()));
