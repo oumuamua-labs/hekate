@@ -7,9 +7,9 @@ use crate::outer::OuterGeometry;
 use crate::proofs::OuterOpening;
 use alloc::vec;
 use alloc::vec::Vec;
-use hekate_crypto::Hasher;
 use hekate_crypto::merkle::{MerkleArity, MerkleTree, Multiproof, Tag};
 use hekate_crypto::transcript::Transcript;
+use hekate_crypto::{Digest, Hasher};
 use hekate_math::fft::vanish_eval;
 use hekate_math::{
     AdditiveFft, BinaryFieldExtras, CantorBasis, FftError, Flat, HardwareField, TowerField,
@@ -18,6 +18,7 @@ use hekate_math::{
 use rayon::prelude::*;
 
 const MAX_LOG: u32 = 63;
+const LEAF_BATCH: usize = 64;
 
 pub struct RowEncoder<F> {
     message: AdditiveFft<F>,
@@ -681,24 +682,33 @@ pub fn verify_quadratic<F: BinaryFieldExtras + HardwareField + TowerField>(
         })
 }
 
-/// Checks the wire opening against `root`;
-/// leaves are hashed from the wire's
-/// tower bytes, as [`column_leaf`] does.
+/// Checks the opening against `root`; its row count is
+/// [`Opening::from_wire`]'s to check. Leaves are hashed
+/// from hardware-basis bytes, as [`column_leaves`] does.
 pub fn verify_opening<F: TowerField + HardwareField, H: Hasher>(
     root: &H::Digest,
     geom: &OuterGeometry,
-    rows: usize,
-    opening: &OuterOpening<F>,
+    opening: &Opening<F>,
 ) -> bool {
-    if rows == 0 || opening.values.len() != opening.columns.len() * rows {
+    let rows = opening.columns.first().map_or(0, |(_, cells)| cells.len());
+
+    if opening.columns.iter().any(|(_, cells)| cells.len() != rows) {
+        return false;
+    }
+
+    let mut hashes = vec![H::Digest::ZERO; opening.columns.len()];
+
+    let cell = |j: usize, r: usize| opening.columns[j].1[r];
+
+    if column_leaves::<F, H>(rows, cell, &mut hashes, &mut Vec::new()).is_err() {
         return false;
     }
 
     let leaves: Vec<(usize, H::Digest)> = opening
         .columns
         .iter()
-        .zip(opening.values.chunks_exact(rows))
-        .map(|(&col, values)| (col as usize, column_leaf::<F, H>(values.iter().copied())))
+        .map(|(col, _)| *col)
+        .zip(hashes)
         .collect();
 
     MerkleTree::<F, H>::verify_batch(
@@ -774,13 +784,40 @@ pub fn weights_at_columns<F: BinaryFieldExtras + HardwareField + TowerField>(
     })
 }
 
-/// Leaf of one column, its rows top to bottom.
-pub fn column_leaf<F: TowerField, H: Hasher>(column: impl Iterator<Item = F>) -> H::Digest {
-    let mut hasher = H::new();
-    hasher.update_fields(column);
-    hasher.update(&[Tag::OuterLeaf as u8]);
+/// Writes leaf `j` as the hash of column `j`: hardware-basis bytes of
+/// its `rows` cells `cell(j, r)`, top to bottom, then `Tag::OuterLeaf`.
+pub fn column_leaves<F: TowerField, H: Hasher>(
+    rows: usize,
+    cell: impl Fn(usize, usize) -> Flat<F>,
+    leaves: &mut [H::Digest],
+    preimages: &mut Vec<u8>,
+) -> Result<()> {
+    let width = F::ZERO.serialized_size();
+    let len = rows * width + 1;
 
-    hasher.finalize()
+    preimages.resize(LEAF_BATCH.min(leaves.len()) * len, 0);
+
+    for (b, slots) in leaves.chunks_mut(LEAF_BATCH).enumerate() {
+        let batch = &mut preimages[..slots.len() * len];
+        for (j, preimage) in batch.chunks_exact_mut(len).enumerate() {
+            let (cells, tag) = preimage.split_at_mut(rows * width);
+            for (r, bytes) in cells.chunks_exact_mut(width).enumerate() {
+                cell(b * LEAF_BATCH + j, r)
+                    .into_raw()
+                    .serialize(bytes)
+                    .map_err(|()| Error::Protocol {
+                        protocol: "ligero",
+                        message: "leaf cell does not fill its field's width",
+                    })?;
+            }
+
+            tag[0] = Tag::OuterLeaf as u8;
+        }
+
+        H::digest_many(batch, len, slots);
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
@@ -933,21 +970,32 @@ mod tests {
     }
 
     fn check_outer_leaf_tag<H: Hasher>() {
-        let column: Vec<F> = (1..=5u128)
-            .map(|i| {
-                let lo = i.wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835);
+        let rows = 5;
 
-                F::new(Block128(lo), Block128(!lo))
-            })
-            .collect();
+        let cell = |j: usize, r: usize| {
+            let lo = (j * rows + r + 1) as u128;
+            let lo = lo.wrapping_mul(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C835);
 
-        let mut preimage: Vec<u8> = column.iter().flat_map(|v| v.to_bytes()).collect();
-        preimage.push(Tag::OuterLeaf as u8);
+            F::new(Block128(lo), Block128(!lo)).to_hardware()
+        };
 
-        assert_eq!(
-            column_leaf::<F, H>(column.iter().copied()),
-            H::digest(&preimage)
-        );
+        // One full batch and tail of three, short of 4-lane group
+        let mut leaves = vec![H::Digest::ZERO; LEAF_BATCH + 3];
+        let mut preimages = Vec::new();
+
+        // A first call leaves longer preimages in the buffer.
+        column_leaves::<F, H>(rows + 1, cell, &mut leaves, &mut preimages).unwrap();
+        column_leaves::<F, H>(rows, cell, &mut leaves, &mut preimages).unwrap();
+
+        for (j, leaf) in leaves.iter().enumerate() {
+            let mut preimage: Vec<u8> = (0..rows)
+                .flat_map(|r| cell(j, r).into_raw().to_bytes())
+                .collect();
+
+            preimage.push(Tag::OuterLeaf as u8);
+
+            assert_eq!(*leaf, H::digest(&preimage), "column {j}");
+        }
     }
 
     #[test]

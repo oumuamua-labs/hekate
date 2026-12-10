@@ -133,14 +133,28 @@ where
         return Err(Rejection::Outer(OuterStage::Coverage));
     }
 
+    let (pad_opening, (claims_opening, aux_opening)) = join(
+        || Opening::from_wire(&outer.pad_opening, layout.pad_rows),
+        || {
+            join(
+                || Opening::from_wire(&outer.claims_opening, layout.claim_rows),
+                || Opening::from_wire(&outer.aux_opening, aux_rows),
+            )
+        },
+    );
+
+    let (Ok(pad_opening), Ok(claims_opening), Ok(aux_opening)) =
+        (pad_opening, claims_opening, aux_opening)
+    else {
+        warn!("outer opening rejected");
+        return Err(Rejection::Outer(OuterStage::Opening));
+    };
+
     let openings = || {
         trace_span!("openings").in_scope(|| {
-            let pad =
-                || verify_opening::<F, H>(pad_root, &geom, layout.pad_rows, &outer.pad_opening);
-            let claims = || {
-                verify_opening::<F, H>(claims_root, &geom, layout.claim_rows, &outer.claims_opening)
-            };
-            let aux = || verify_opening::<F, H>(&aux_root, &geom, aux_rows, &outer.aux_opening);
+            let pad = || verify_opening::<F, H>(pad_root, &geom, &pad_opening);
+            let claims = || verify_opening::<F, H>(claims_root, &geom, &claims_opening);
+            let aux = || verify_opening::<F, H>(&aux_root, &geom, &aux_opening);
 
             let (pad, (claims, aux)) = join(pad, || join(claims, aux));
 
@@ -149,10 +163,6 @@ where
     };
 
     let tests = || -> Result<(), Rejection> {
-        let pad_opening = Opening::from_wire(&outer.pad_opening, layout.pad_rows)?;
-        let claims_opening = Opening::from_wire(&outer.claims_opening, layout.claim_rows)?;
-        let aux_opening = Opening::from_wire(&outer.aux_opening, aux_rows)?;
-
         let stacked = Opening::stack(&[&pad_opening, &claims_opening, &aux_opening])?;
         let data_rows: Vec<usize> = (0..layout.data_blind()).collect();
 
