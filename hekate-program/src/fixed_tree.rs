@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 use hekate_core::errors::{self, Error};
 use hekate_core::fold::{CodeField, PolyKind, TreeKind};
 use hekate_core::trace::{ColumnType, TraceColumn, get_col_views};
-use hekate_crypto::merkle::{MerkleArity, MerkleTree, Tag, hash_symbol_leaves, subtree_root};
+use hekate_crypto::merkle::{MerkleArity, MerkleTree, Tag, hash_symbol_leaves, reduce_subtrees};
 use hekate_crypto::{Digest, Hasher};
 use hekate_math::{
     AdditiveFft, BinaryFieldExtras, Bit, Block8, Block16, Block32, Block64, Block128, CantorBasis,
@@ -26,6 +26,10 @@ trait CodeSymbol: TowerField + HardwareField + BinaryFieldExtras + From<Bit> {
 }
 
 const SUBTREES_PER_TASK: usize = 64;
+
+/// Leaf hashes a task holds at most, 128 KiB of 32-byte
+/// digests; a subtree above it is a task of its own.
+const LEAVES_PER_TASK: usize = 1 << 12;
 
 struct LeafScratch<'a, D> {
     leaves: Vec<D>,
@@ -580,47 +584,49 @@ fn hash_subtrees<'a, H: Hasher>(
     arity: MerkleArity,
     roots: &mut [H::Digest],
 ) -> errors::Result<()> {
+    let subtrees = (LEAVES_PER_TASK / span).clamp(1, SUBTREES_PER_TASK);
+
     let reduce = |scratch: &mut LeafScratch<'a, H::Digest>,
                   (c, chunk): (usize, &mut [H::Digest])|
      -> errors::Result<()> {
-        for (s, root) in chunk.iter_mut().enumerate() {
-            let at = (c * SUBTREES_PER_TASK + s) * span;
+        let at = c * subtrees * span;
+        let leaves = &mut scratch.leaves[..chunk.len() * span];
 
-            scratch.parts.clear();
-            scratch.parts.extend(
-                runs.iter()
-                    .map(|&(bytes, run)| (&bytes[at * run..(at + span) * run], run)),
-            );
+        scratch.parts.clear();
+        scratch.parts.extend(
+            runs.iter()
+                .map(|&(bytes, run)| (&bytes[at * run..(at + leaves.len()) * run], run)),
+        );
 
-            hash_symbol_leaves::<H>(
-                &scratch.parts,
-                Tag::PoolLeaf,
-                &mut scratch.leaves,
-                &mut scratch.preimages,
-            );
+        hash_symbol_leaves::<H>(
+            &scratch.parts,
+            Tag::PoolLeaf,
+            leaves,
+            &mut scratch.preimages,
+        );
 
-            *root = subtree_root::<H>(&mut scratch.leaves, arity)?;
-        }
+        let count = reduce_subtrees::<H>(leaves, span, arity)?;
+        chunk.copy_from_slice(&leaves[..count]);
 
         Ok(())
     };
 
     let init = || LeafScratch {
-        leaves: vec![H::Digest::ZERO; span],
+        leaves: vec![H::Digest::ZERO; subtrees * span],
         preimages: Vec::new(),
         parts: Vec::with_capacity(runs.len()),
     };
 
     #[cfg(feature = "parallel")]
     roots
-        .par_chunks_mut(SUBTREES_PER_TASK)
+        .par_chunks_mut(subtrees)
         .enumerate()
         .try_for_each_init(init, reduce)?;
 
     #[cfg(not(feature = "parallel"))]
     {
         let mut scratch = init();
-        for pair in roots.chunks_mut(SUBTREES_PER_TASK).enumerate() {
+        for pair in roots.chunks_mut(subtrees).enumerate() {
             reduce(&mut scratch, pair)?;
         }
     }
@@ -685,6 +691,7 @@ mod tests {
     use hekate_crypto::merkle::MerkleArity;
 
     type F = Block128;
+    type D = <DefaultHasher as Hasher>::Digest;
 
     fn config(merkle_arity: MerkleArity) -> Config {
         Config {
@@ -922,5 +929,41 @@ mod tests {
         assert_ne!(base, root(&pins(8, [1, 4, 9]), &shipped, 5));
         assert_ne!(base, root(&shipped, &pins(7, [1, 5, 9]), 5));
         assert_ne!(base, root(&shipped, &shipped, 6));
+    }
+
+    #[test]
+    fn subtree_tasks_match_single_subtrees() {
+        // 2^14 leaves of 16 bytes: a task takes 64, 16 and
+        // 1 subtrees at spans of 2^6, 2^8 and 2^13 leaves.
+        let (count, run) = (1usize << 14, 16);
+        let bytes: Vec<u8> = (0..count as u64)
+            .flat_map(|leaf| [leaf, !leaf])
+            .flat_map(u64::to_le_bytes)
+            .collect();
+
+        for span in [1 << 6, 1 << 8, 1 << 13] {
+            let mut roots = vec![D::ZERO; count / span];
+            hash_subtrees::<DefaultHasher>(&[(&bytes, run)], span, MerkleArity::Two, &mut roots)
+                .unwrap();
+
+            let alone: Vec<D> = bytes
+                .chunks(span * run)
+                .map(|subtree| {
+                    let mut leaves = vec![D::ZERO; span];
+                    hash_symbol_leaves::<DefaultHasher>(
+                        &[(subtree, run)],
+                        Tag::PoolLeaf,
+                        &mut leaves,
+                        &mut Vec::new(),
+                    );
+
+                    reduce_subtrees::<DefaultHasher>(&mut leaves, span, MerkleArity::Two).unwrap();
+
+                    leaves[0]
+                })
+                .collect();
+
+            assert_eq!(roots, alone);
+        }
     }
 }
