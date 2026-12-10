@@ -11,18 +11,21 @@ use hekate::crypto::DefaultHasher;
 use hekate::crypto::transcript::Transcript;
 use hekate::math::{Block256, TowerField};
 use hekate_core::errors;
-use hekate_core::trace::TraceBuilder;
+use hekate_core::trace::{ColumnType, TraceBuilder};
 use hekate_keccak::{CpuKeccakColumns, KeccakChiplet, KeccakColumns, generate_keccak_trace};
 use hekate_math::{Bit, Block64};
 use hekate_program::chiplet::ChipletDef;
 use hekate_program::circuit::{Circuit, CircuitProgram, Col};
-use hekate_program::{ProgramInstance, ProgramWitness};
+use hekate_program::{FixedShape, ProgramInstance, ProgramWitness};
 use hekate_prover_sys::prove;
 use rand::{TryRngCore, rngs::OsRng};
 use zeroize::Zeroizing;
 
 type F = Block256;
 type H = DefaultHasher;
+
+const RATE_LANES: usize = 17;
+const CARRY: usize = CpuKeccakColumns::NUM_COLUMNS;
 
 #[derive(Parser)]
 struct Args {
@@ -32,6 +35,10 @@ struct Args {
     /// Trace rows as a power of two.
     #[arg(long, default_value_t = 20)]
     num_vars: usize,
+
+    /// Host constraints carrying capacity lanes between permutations.
+    #[arg(long)]
+    chain: bool,
 }
 
 // =================================================================
@@ -44,7 +51,7 @@ struct Args {
 // digest is the first 4 lanes of the final state,
 // read where the cadence forces the last output emit.
 
-fn build_program(num_rows: usize) -> errors::Result<CircuitProgram<F>> {
+fn build_program(num_rows: usize, chain: bool) -> errors::Result<CircuitProgram<F>> {
     let num_blocks = num_rows / KeccakChiplet::BLOCK_ROWS;
 
     let mut cx = Circuit::<F>::new("KeccakInline", num_rows)?;
@@ -64,9 +71,42 @@ fn build_program(num_rows: usize) -> errors::Result<CircuitProgram<F>> {
         KeccakChiplet::host_selector_shape(KeccakChiplet::BLOCK_ROWS, num_blocks),
     );
 
+    let carry = chain.then(|| cx.column(ColumnType::Bit));
+    if let Some(carry) = carry {
+        let stride = KeccakChiplet::BLOCK_ROWS;
+        cx.fix(
+            carry,
+            FixedShape::Cadence {
+                stride,
+                count: num_blocks,
+                origin: 0,
+                values: (0..stride)
+                    .map(|offset| match offset == stride - 1 {
+                        true => F::ONE,
+                        false => F::ZERO,
+                    })
+                    .collect(),
+            },
+        );
+    }
+
     cx.mount(ChipletDef::from_air(&KeccakChiplet::new(
         num_rows, num_blocks,
     ))?);
+
+    if let Some(carry) = carry {
+        let capacity = &call_values[RATE_LANES..];
+        for &lane in capacity {
+            cx.boundary(lane, 0, F::ZERO);
+        }
+
+        let cs = cx.cs();
+        let gate = cs.col(carry.index());
+
+        for lane in capacity {
+            cs.assert_zero_when(gate, cs.next(lane.index()) + cs.col(lane.index()));
+        }
+    }
 
     let last_output_row = KeccakChiplet::BLOCK_ROWS * num_blocks - 1;
     for i in 0..4 {
@@ -129,11 +169,15 @@ fn generate_combined_trace(
     calls: &[([Block64; 25], [Block64; 25])],
     inputs: &[[Block64; 25]],
     num_rows: usize,
+    chain: bool,
 ) -> errors::Result<ColumnTrace> {
     let num_vars = num_rows.trailing_zeros() as usize;
 
-    // CPU trace (26 physical columns)
-    let layout = CpuKeccakColumns::build_layout();
+    // CPU trace (26 physical columns, 27 chained)
+    let mut layout = CpuKeccakColumns::build_layout();
+    if chain {
+        layout.push(ColumnType::Bit);
+    }
 
     let mut tb = TraceBuilder::new_secret(&layout, num_vars)?;
     let mut row = 0;
@@ -157,7 +201,18 @@ fn generate_combined_trace(
 
         tb.set_bit(CpuKeccakColumns::SELECTOR, row, Bit::ONE)?;
 
+        if chain {
+            tb.set_bit(CARRY, row, Bit::ONE)?;
+        }
+
         row += 1;
+    }
+
+    // Carry on last output row reads capacity of row after it
+    if let (true, Some((_, output))) = (chain, calls.last()) {
+        for (i, &val) in output.iter().enumerate().skip(RATE_LANES) {
+            tb.set_b64(i, row, val)?;
+        }
     }
 
     let mut trace = tb.build();
@@ -183,6 +238,7 @@ fn main() {
     // Setup parameters
     let num_vars = args.num_vars;
     let num_rows = 1 << num_vars;
+    let cpu_columns = CpuKeccakColumns::NUM_COLUMNS + usize::from(args.chain);
 
     let config = args.run.config();
 
@@ -196,15 +252,15 @@ fn main() {
     );
     println!(
         "Physical: {} CPU + {} Keccak = {} columns",
-        CpuKeccakColumns::NUM_COLUMNS,
+        cpu_columns,
         KeccakChiplet::physical_layout().len(),
-        CpuKeccakColumns::NUM_COLUMNS + KeccakChiplet::physical_layout().len()
+        cpu_columns + KeccakChiplet::physical_layout().len()
     );
     println!(
         "Virtual: {} CPU + {} Keccak = {} columns",
-        CpuKeccakColumns::NUM_COLUMNS,
+        cpu_columns,
         KeccakColumns::NUM_COLUMNS,
-        CpuKeccakColumns::NUM_COLUMNS + KeccakColumns::NUM_COLUMNS
+        cpu_columns + KeccakColumns::NUM_COLUMNS
     );
 
     let (trace, air, digest) = common::phase("Trace Generation", || {
@@ -229,8 +285,8 @@ fn main() {
             final_state[3],
         ];
 
-        let trace = generate_combined_trace(&calls, &inputs, num_rows).unwrap();
-        let air = build_program(num_rows).unwrap();
+        let trace = generate_combined_trace(&calls, &inputs, num_rows, args.chain).unwrap();
+        let air = build_program(num_rows, args.chain).unwrap();
 
         (trace, air, digest)
     });

@@ -41,6 +41,7 @@ pub enum Error {
     },
     SubtreeWidth {
         leaves: usize,
+        span: usize,
     },
     UnsupportedArity {
         log: u32,
@@ -73,9 +74,10 @@ impl fmt::Display for Error {
                 f,
                 "{roots} Merkle subtree roots do not tile {num_leaves} leaves at level {floor}",
             ),
-            Self::SubtreeWidth { leaves } => {
-                write!(f, "Merkle subtree over {leaves} leaves, not a power of two",)
-            }
+            Self::SubtreeWidth { leaves, span } => write!(
+                f,
+                "{leaves} Merkle leaf hashes do not tile subtrees of {span}, which must be a power of two",
+            ),
             Self::UnsupportedArity { log } => {
                 write!(f, "Merkle arity 2^{log} is not one of 2, 4")
             }
@@ -856,25 +858,33 @@ pub fn hash_symbol_leaf<'a, H: Hasher>(
     hasher.finalize()
 }
 
-/// Returns the root over the power-of-two leaf hashes `leaves`,
-/// reducing them in place; errors on any other count.
-pub fn subtree_root<H: Hasher>(leaves: &mut [H::Digest], arity: MerkleArity) -> Result<H::Digest> {
-    if !leaves.len().is_power_of_two() {
+/// Reduces adjacent subtrees of `span` leaf hashes each to their
+/// roots, in place: root `k` ends in `leaves[k]`. Returns subtree
+/// count; errors when `span` is no power of two dividing leaf count.
+pub fn reduce_subtrees<H: Hasher>(
+    leaves: &mut [H::Digest],
+    span: usize,
+    arity: MerkleArity,
+) -> Result<usize> {
+    if !span.is_power_of_two() || !leaves.len().is_multiple_of(span) {
         return Err(Error::SubtreeWidth {
             leaves: leaves.len(),
+            span,
         });
     }
 
-    let depth = leaves.len().trailing_zeros() as usize;
+    let depth = span.trailing_zeros() as usize;
 
     let mut preimages = [0u8; BATCH * MAX_NODE_BYTES];
     let mut digests = [H::Digest::ZERO; BATCH];
 
-    let mut width = leaves.len();
+    let mut live = leaves.len();
+    let mut width = span;
+
     while width > 1 {
         let step = step(depth - width.trailing_zeros() as usize, depth, arity);
         let node = node_bytes::<H>(step);
-        let parents = width >> step.log();
+        let parents = live >> step.log();
 
         for first in (0..parents).step_by(BATCH) {
             let count = BATCH.min(parents - first);
@@ -888,10 +898,11 @@ pub fn subtree_root<H: Hasher>(leaves: &mut [H::Digest], arity: MerkleArity) -> 
             leaves[first..first + count].copy_from_slice(&digests[..count]);
         }
 
-        width = parents;
+        live = parents;
+        width >>= step.log();
     }
 
-    Ok(leaves[0])
+    Ok(live)
 }
 
 /// One tree layer, each parent the node of its `step` children.
@@ -1302,11 +1313,11 @@ mod tests {
                 let tree = MerkleTree::<Block128, H>::new(&leaves, arity);
 
                 assert_eq!(tree.root(), root, "{arity:?}, {count} leaves");
-                assert_eq!(
-                    subtree_root::<H>(&mut padded, arity).unwrap(),
-                    root,
-                    "{arity:?}, {count} leaves"
-                );
+
+                let span = padded.len();
+
+                assert_eq!(reduce_subtrees::<H>(&mut padded, span, arity), Ok(1));
+                assert_eq!(padded[0], root, "{arity:?}, {count} leaves");
             }
         }
     }
@@ -1381,12 +1392,10 @@ mod tests {
     }
 
     fn pruned(leaf_hashes: &[D], floor: usize, arity: MerkleArity) -> MerkleTree<Block128, H> {
-        let roots: Vec<D> = leaf_hashes
-            .chunks(1 << floor)
-            .map(|chunk| subtree_root::<H>(&mut chunk.to_vec(), arity).unwrap())
-            .collect();
+        let mut roots = leaf_hashes.to_vec();
+        let count = reduce_subtrees::<H>(&mut roots, 1 << floor, arity).unwrap();
 
-        MerkleTree::from_subtree_roots(leaf_hashes.len(), floor, &roots, arity).unwrap()
+        MerkleTree::from_subtree_roots(leaf_hashes.len(), floor, &roots[..count], arity).unwrap()
     }
 
     fn random_indices(state: &mut u64, count: usize, num_leaves: usize) -> Vec<usize> {
@@ -2324,12 +2333,15 @@ mod tests {
     #[test]
     fn four_ary_odd_floor() {
         let leaf_hashes: Vec<D> = (0..64u32).map(|i| hash_bytes(&i.to_le_bytes())).collect();
-        let roots: Vec<D> = leaf_hashes
-            .chunks(2)
-            .map(|pair| subtree_root::<H>(&mut pair.to_vec(), MerkleArity::Four).unwrap())
-            .collect();
+        let mut roots = leaf_hashes.clone();
+        let count = reduce_subtrees::<H>(&mut roots, 2, MerkleArity::Four).unwrap();
 
-        let tree = MerkleTree::<Block128, H>::from_subtree_roots(64, 1, &roots, MerkleArity::Four);
+        let tree = MerkleTree::<Block128, H>::from_subtree_roots(
+            64,
+            1,
+            &roots[..count],
+            MerkleArity::Four,
+        );
 
         assert_eq!(
             tree.err(),
@@ -2345,6 +2357,17 @@ mod tests {
     fn layer_past_depth_has_no_path() {
         for arity in [MerkleArity::Two, MerkleArity::Four] {
             assert_eq!(path_digests(3, 5, arity), 0, "{arity:?}");
+        }
+    }
+
+    #[test]
+    fn subtrees_must_tile_leaves() {
+        let mut leaves = [D::ZERO; 6];
+        for span in [4, 3] {
+            assert_eq!(
+                reduce_subtrees::<H>(&mut leaves, span, MerkleArity::Two),
+                Err(Error::SubtreeWidth { leaves: 6, span })
+            );
         }
     }
 }

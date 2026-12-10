@@ -185,11 +185,6 @@ pub struct TableShape {
 
     /// Plane bindings of both halves.
     pub binding_rows: usize,
-
-    /// The lane field a skip may run the constraints in:
-    /// GF(2^8) when the AST reads bit columns and
-    /// byte constants only, GF(2^16) otherwise.
-    pub skip_lanes: SkipLanes,
 }
 
 impl TableShape {
@@ -224,8 +219,8 @@ impl TableShape {
         self.h_planes * self.bus_columns
     }
 
-    /// Derives the table's skip over GF(2^8) lanes for a bit
-    /// table whose degree fits the field, GF(2^16) otherwise.
+    /// Derives the table's skip over GF(2^8) lanes when its
+    /// degree fits the field, over GF(2^16) lanes otherwise.
     pub fn skip(&self) -> SkipPlan {
         let min_vars = match self.sumcheck_degree >= SKIP_HIGH_DEGREE {
             true => SKIP_MIN_VARS_HIGH_DEGREE,
@@ -242,7 +237,7 @@ impl TableShape {
             cosets: self.sumcheck_degree,
         };
 
-        if self.skip_lanes == SkipLanes::Block8 && byte.check().is_ok() {
+        if byte.check().is_ok() {
             return byte;
         }
 
@@ -331,14 +326,6 @@ impl TableShape {
 
         ast.validate_order()?;
 
-        let layout = air.virtual_column_layout();
-
-        let byte_lanes = (0..ast.arena.len() as u32).all(|id| match ast.arena.get(ExprId(id)) {
-            ConstraintExpr::Cell(cell) => layout.get(cell.col_idx) == Some(&ColumnType::Bit),
-            ConstraintExpr::Const(c) | ConstraintExpr::Scale(c, _) => in_byte_field(c),
-            _ => true,
-        });
-
         let mut sumcheck_degree = ast.max_degree() + 1;
 
         if !statics.boundary.is_empty() {
@@ -394,10 +381,6 @@ impl TableShape {
             whole_blinds: 0,
             next_claims: 0,
             binding_rows: 0,
-            skip_lanes: match byte_lanes {
-                true => SkipLanes::Block8,
-                false => SkipLanes::Block16,
-            },
         })
     }
 
@@ -2231,15 +2214,6 @@ fn stray_product() -> errors::Error {
     }
 }
 
-/// Tells whether `c` lies in GF(2^8), the tower elements
-/// with every coordinate past the first byte zero.
-fn in_byte_field<F: TowerField>(c: &F) -> bool {
-    let mut raw = [0u8; linearized::MAX_BYTES];
-    let bytes = &mut raw[..c.serialized_size()];
-
-    c.serialize(bytes).is_ok() && bytes[1..].iter().all(|&b| b == 0)
-}
-
 /// Marks each virtual column the AST reads at the next row;
 /// errs on a cell outside the `num_columns` virtual columns.
 fn next_row_reads<F: TowerField>(
@@ -2691,7 +2665,6 @@ mod tests {
             whole_blinds: 0,
             next_claims: 0,
             binding_rows: 0,
-            skip_lanes: SkipLanes::Block16,
         }
     }
 
@@ -4069,11 +4042,8 @@ mod tests {
     }
 
     #[test]
-    fn skip_plan_follows_lanes_degree_and_height() {
-        let with = |num_vars, degree, lanes| TableShape {
-            skip_lanes: lanes,
-            ..shape(num_vars, 8, degree, 0)
-        };
+    fn skip_plan_follows_degree_and_height() {
+        let with = |num_vars, degree| shape(num_vars, 8, degree, 0);
 
         let plan = |vars, lanes, cosets| SkipPlan {
             vars,
@@ -4081,36 +4051,15 @@ mod tests {
             cosets,
         };
 
-        assert_eq!(
-            with(15, 4, SkipLanes::Block8).skip(),
-            plan(6, SkipLanes::Block8, 4)
-        );
-        assert_eq!(
-            with(15, 5, SkipLanes::Block8).skip(),
-            plan(7, SkipLanes::Block16, 5)
-        );
-        assert_eq!(
-            with(20, 3, SkipLanes::Block16).skip(),
-            plan(7, SkipLanes::Block16, 3)
-        );
-        assert_eq!(
-            with(12, 3, SkipLanes::Block16).skip(),
-            plan(6, SkipLanes::Block16, 3)
-        );
-        assert_eq!(
-            with(9, 3, SkipLanes::Block16).skip(),
-            plan(4, SkipLanes::Block16, 3)
-        );
-        assert_eq!(
-            with(9, 4, SkipLanes::Block16).skip(),
-            plan(4, SkipLanes::Block16, 4)
-        );
-        assert_eq!(with(8, 3, SkipLanes::Block16).skip(), SkipPlan::NONE);
-        assert_eq!(with(11, 5, SkipLanes::Block16).skip(), SkipPlan::NONE);
-        assert_eq!(
-            with(12, 5, SkipLanes::Block16).skip(),
-            plan(6, SkipLanes::Block16, 5)
-        );
+        assert_eq!(with(15, 4).skip(), plan(6, SkipLanes::Block8, 4));
+        assert_eq!(with(15, 5).skip(), plan(7, SkipLanes::Block16, 5));
+        assert_eq!(with(20, 3).skip(), plan(6, SkipLanes::Block8, 3));
+        assert_eq!(with(12, 3).skip(), plan(6, SkipLanes::Block8, 3));
+        assert_eq!(with(9, 3).skip(), plan(4, SkipLanes::Block8, 3));
+        assert_eq!(with(9, 4).skip(), plan(4, SkipLanes::Block8, 4));
+        assert_eq!(with(8, 3).skip(), SkipPlan::NONE);
+        assert_eq!(with(11, 5).skip(), SkipPlan::NONE);
+        assert_eq!(with(12, 5).skip(), plan(6, SkipLanes::Block16, 5));
     }
 
     #[test]

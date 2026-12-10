@@ -7,7 +7,7 @@
 
 use hekate_core::config::Config;
 use hekate_core::ligero::{
-    DrawnChallenges, LinearBatch, LinearChallenges, Opening, RowEncoder, column_leaf,
+    DrawnChallenges, LinearBatch, LinearChallenges, Opening, RowEncoder, column_leaves,
     verify_interleaved, verify_linear, verify_opening, verify_quadratic, weights_at_columns,
 };
 use hekate_core::outer::OuterGeometry;
@@ -342,9 +342,14 @@ fn commit(
     opened: &[Vec<Flat<K>>],
     rows: core::ops::Range<usize>,
 ) -> (D, OuterOpening<K>) {
+    let cell = |i: usize, r: usize| opened[i][rows.start + r];
+
+    let mut hashes = vec![D::ZERO; coins.columns.len()];
+    column_leaves::<K, H>(rows.len(), cell, &mut hashes, &mut Vec::new()).unwrap();
+
     let mut leaves = vec![D::ZERO; outer.geom.domain_len];
-    for (i, &c) in coins.columns.iter().enumerate() {
-        leaves[c] = column_leaf::<K, H>(opened[i][rows.clone()].iter().map(|v| v.to_tower()));
+    for (&c, hash) in coins.columns.iter().zip(hashes) {
+        leaves[c] = hash;
     }
 
     let tree = MerkleTree::<K, H>::new(&leaves, MerkleArity::Two);
@@ -441,16 +446,21 @@ fn accepts(outer: &Outer, coins: &Coins, view: &View) -> bool {
 
     let aux_rows = layout.total_rows() - layout.aux_first();
 
-    if !verify_opening::<K, H>(&view.pad_root, geom, layout.pad_rows, &view.pad)
-        || !verify_opening::<K, H>(&view.claims_root, geom, layout.claim_rows, &view.claims)
-        || !verify_opening::<K, H>(&view.aux_root, geom, aux_rows, &view.aux)
+    let (Ok(pad), Ok(claims), Ok(aux)) = (
+        Opening::from_wire(&view.pad, layout.pad_rows),
+        Opening::from_wire(&view.claims, layout.claim_rows),
+        Opening::from_wire(&view.aux, aux_rows),
+    ) else {
+        return false;
+    };
+
+    if !verify_opening::<K, H>(&view.pad_root, geom, &pad)
+        || !verify_opening::<K, H>(&view.claims_root, geom, &claims)
+        || !verify_opening::<K, H>(&view.aux_root, geom, &aux)
     {
         return false;
     }
 
-    let pad = Opening::from_wire(&view.pad, layout.pad_rows).unwrap();
-    let claims = Opening::from_wire(&view.claims, layout.claim_rows).unwrap();
-    let aux = Opening::from_wire(&view.aux, aux_rows).unwrap();
     let stacked = Opening::stack(&[&pad, &claims, &aux]).unwrap();
 
     let opened_weights =
