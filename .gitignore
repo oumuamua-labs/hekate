@@ -2,5 +2,11 @@
 .idea
 .DS_Store
 fuzz-*
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/coverage/
 .claude
+.lake/
+__pycache__/
 hekate/tests/probes
