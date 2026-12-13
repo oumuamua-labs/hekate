@@ -2,6 +2,9 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
+//! The verifier's algebraic predicate as affine and Hadamard rows over
+//! the claims, the pad and the wires, which the outer argument proves.
+
 use crate::ProgramCell;
 use crate::constraint::{ConstraintAst, ConstraintExpr, ExprId};
 use alloc::vec;

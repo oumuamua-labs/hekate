@@ -2,25 +2,15 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Typed Column Schema.
+//! Column schemas, where one declaration gives a table's
+//! column indices and layout, which then cannot drift apart.
 //!
-//! `define_columns!` generates index constants,
-//! `NUM_COLUMNS`, and `build_layout()` from a
-//! single definition. One source of truth —
-//! indices and layout can't drift from each other.
+//! # Examples
 //!
-//! # Scalar columns
+//! ```
+//! use hekate_program::define_columns;
+//! use hekate_program::schema::ColumnType;
 //!
-//! `NAME: Type` → `const NAME: usize = <offset>`.
-//!
-//! # Array columns
-//!
-//! `NAME: [Type; N]` → `const NAME: usize = <base>`.
-//! Offset advances by N.
-//!
-//! # Example
-//!
-//! ```ignore
 //! define_columns! {
 //!     pub FibColumns {
 //!         A: B32,
@@ -29,11 +19,12 @@
 //!     }
 //! }
 //!
-//! // FibColumns::A == 0
-//! // FibColumns::B == 1
-//! // FibColumns::Q == 2
-//! // FibColumns::NUM_COLUMNS == 3
-//! // FibColumns::build_layout() → [B32, B32, Bit]
+//! assert_eq!((FibColumns::A, FibColumns::B, FibColumns::Q), (0, 1, 2));
+//! assert_eq!(FibColumns::NUM_COLUMNS, 3);
+//! assert_eq!(
+//!     FibColumns::build_layout(),
+//!     [ColumnType::B32, ColumnType::B32, ColumnType::Bit],
+//! );
 //! ```
 
 use alloc::vec::Vec;
@@ -41,10 +32,8 @@ use alloc::vec::Vec;
 pub use alloc::vec::Vec as SchemaVec;
 pub use hekate_core::trace::ColumnType;
 
-/// Define a typed column schema.
-///
-/// Generates index constants, `NUM_COLUMNS`,
-/// and `build_layout() -> Vec<ColumnType>`.
+/// Declares a unit struct of column indices, where each `NAME: Type` takes
+/// the next index and `NAME: [Type; N]` the next `N`, counted by `NUM_COLUMNS`.
 #[macro_export]
 macro_rules! define_columns {
     (
@@ -60,8 +49,7 @@ macro_rules! define_columns {
         impl $name {
             $crate::define_columns!(@consts 0usize; $( $field : $kind, )*);
 
-            /// Column layout derived
-            /// from the schema definition.
+            /// Lists the column types in declaration order.
             #[allow(unused_mut)]
             pub fn build_layout() -> $crate::schema::SchemaVec<$crate::schema::ColumnType> {
                 let mut v = $crate::schema::SchemaVec::with_capacity(Self::NUM_COLUMNS);
@@ -76,37 +64,33 @@ macro_rules! define_columns {
         pub const NUM_COLUMNS: usize = $offset;
     };
 
-    // Array:
-    // NAME: [Type; N] — base index, offset += N
+    // Array `NAME: [Type; N]` takes N indices.
     (@consts $offset:expr; $field:ident : [$ty:ident; $n:expr], $( $rest:tt )*) => {
         #[allow(dead_code)]
         pub const $field: usize = $offset;
         $crate::define_columns!(@consts $offset + $n; $( $rest )*);
     };
 
-    // Scalar:
-    // NAME: Type — index, offset += 1
+    // Scalar `NAME: Type` takes one index.
     (@consts $offset:expr; $field:ident : $ty:ident, $( $rest:tt )*) => {
         #[allow(dead_code)]
         pub const $field: usize = $offset;
         $crate::define_columns!(@consts $offset + 1usize; $( $rest )*);
     };
 
-    // Layout push:
-    // scalar
+    // Layout push of a scalar
     (@push $v:ident, $ty:ident) => {
         $v.push($crate::schema::ColumnType::$ty);
     };
 
-    // Layout push: array
+    // Layout push of an array
     (@push $v:ident, [$ty:ident; $n:expr]) => {
         $v.extend(::core::iter::repeat($crate::schema::ColumnType::$ty).take($n));
     };
 }
 
-/// Cumulative column offsets from chiplet widths.
-///
-/// `offsets[i]` = starting column index for chiplet i.
+/// Returns each chiplet's first column, the sum
+/// of the widths of the chiplets before it.
 pub fn chiplet_offsets(column_counts: &[usize]) -> Vec<usize> {
     let mut offsets = Vec::with_capacity(column_counts.len());
     let mut acc = 0;

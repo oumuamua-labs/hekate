@@ -2,6 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
+//! The fixed tree, one pool tree over every table's pinned
+//! columns and rank clocks, whose root the verifier derives
+//! from the program at its keyed heights and configuration.
+
 use alloc::vec;
 use alloc::vec::Vec;
 use hekate_core::errors::{self, Error};

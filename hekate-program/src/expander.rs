@@ -2,6 +2,29 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
+//! A table commits physical columns and its constraints
+//! read virtual ones, which a `VirtualExpander` derives,
+//! each physical column read as its tower bits or whole.
+//!
+//! # Examples
+//!
+//! ```
+//! use hekate_core::trace::ColumnType;
+//! use hekate_program::expander::VirtualExpander;
+//!
+//! // The Keccak chiplet's 28 committed columns, 25 lanes and a round
+//! // word read as bits, the lanes again whole, and two control bits
+//! let expander = VirtualExpander::new()
+//!     .expand_bits(25, ColumnType::B64)
+//!     .expand_bits(1, ColumnType::B32)
+//!     .reuse_pass_through(0, 25)
+//!     .control_bits(2)
+//!     .build()?;
+//!
+//! assert_eq!(expander.virtual_layout().len(), 25 * 64 + 32 + 25 + 2);
+//! # Ok::<(), hekate_core::errors::Error>(())
+//! ```
+
 use alloc::vec;
 use alloc::vec::Vec;
 use core::iter::repeat_n;

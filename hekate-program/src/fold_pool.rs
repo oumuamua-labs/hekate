@@ -2,6 +2,9 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
+//! The fold pool, every table's committed polynomials
+//! in one fold with each unit's placement and role.
+
 use alloc::vec;
 use alloc::vec::Vec;
 use core::iter;

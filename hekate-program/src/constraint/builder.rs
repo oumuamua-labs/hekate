@@ -2,14 +2,15 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Constraint Builder DSL.
+//! Constraints written as field algebra, `Expr` handles from
+//! a `ConstraintSystem` combined under `+`, `*` and `-` into
+//! one DAG where a reused handle shares its node and `-` is `+`.
 //!
-//! Provides `ConstraintSystem` and `Expr` for writing
-//! algebraic constraints with operator overloading.
+//! # Examples
 //!
-//! # Example
-//!
-//! ```ignore
+//! ```
+//! # use hekate_math::Block128 as F;
+//! # use hekate_program::constraint::builder::ConstraintSystem;
 //! let cs = ConstraintSystem::<F>::new();
 //! let [a, b, q] = [cs.col(0), cs.col(1), cs.col(2)];
 //! let [na, nb] = [cs.next(0), cs.next(1)];
@@ -19,14 +20,6 @@
 //!
 //! let ast = cs.build();
 //! ```
-//!
-//! `Expr` is `Copy` — same expression reused in
-//! multiple constraints shares the underlying DAG node.
-//! Cell references are auto-deduplicated.
-//!
-//! `Sub` delegates to `Add` because in GF(2^k),
-//! subtraction is addition (XOR). This is correct
-//! for binary tower fields only.
 
 use crate::ProgramCell;
 use crate::constraint::{ConstraintArena, ConstraintAst, ExprId};
@@ -39,7 +32,8 @@ use hekate_math::TowerField;
 // CONSTRAINT SYSTEM
 // =================================================================
 
-/// Builder context for algebraic constraints.
+/// A table's constraints under construction, an arena
+/// of expression nodes and the roots that must vanish.
 pub struct ConstraintSystem<F: TowerField> {
     inner: RefCell<Inner<F>>,
 }
@@ -51,7 +45,7 @@ struct Inner<F: TowerField> {
 }
 
 impl<F: TowerField> ConstraintSystem<F> {
-    /// Create a new constraint system.
+    /// Starts an empty system.
     pub fn new() -> Self {
         Self {
             inner: RefCell::new(Inner {
@@ -62,7 +56,7 @@ impl<F: TowerField> ConstraintSystem<F> {
         }
     }
 
-    /// Create a builder from an existing AST.
+    /// Reopens `ast` to add constraints to it.
     pub fn from_ast(ast: ConstraintAst<F>) -> Self {
         Self {
             inner: RefCell::new(Inner {
@@ -77,7 +71,7 @@ impl<F: TowerField> ConstraintSystem<F> {
     // Cell References
     // ===========================================================
 
-    /// Reference to a column in the current row.
+    /// Reads column `idx` on the current row.
     pub fn col(&self, idx: usize) -> Expr<'_, F> {
         let id = self
             .inner
@@ -87,7 +81,7 @@ impl<F: TowerField> ConstraintSystem<F> {
         Expr { id, cs: self }
     }
 
-    /// Reference to a column in the next row.
+    /// Reads column `idx` on the next row.
     pub fn next(&self, idx: usize) -> Expr<'_, F> {
         let id = self.inner.borrow_mut().arena.cell(ProgramCell::next(idx));
         Expr { id, cs: self }
@@ -97,13 +91,13 @@ impl<F: TowerField> ConstraintSystem<F> {
     // Constants
     // ===========================================================
 
-    /// Field constant.
+    /// Embeds the constant `val`.
     pub fn constant(&self, val: F) -> Expr<'_, F> {
         let id = self.inner.borrow_mut().arena.constant(val);
         Expr { id, cs: self }
     }
 
-    /// The multiplicative identity.
+    /// Embeds the constant one.
     pub fn one(&self) -> Expr<'_, F> {
         self.constant(F::ONE)
     }
@@ -112,19 +106,15 @@ impl<F: TowerField> ConstraintSystem<F> {
     // Arithmetic
     // ===========================================================
 
-    /// Scalar multiplication:
-    /// `coeff * expr`.
-    ///
-    /// Use this for powers of 2, coefficients, etc.
-    /// Orphan rules prevent implementing `F * Expr`
-    /// via operator overloading.
+    /// Scales `expr` by `coeff`, a product `*` cannot
+    /// write since orphan rules forbid an `F * Expr` impl.
     pub fn scale(&self, coeff: F, expr: Expr<'_, F>) -> Expr<'_, F> {
         let id = self.inner.borrow_mut().arena.scale(coeff, expr.id);
         Expr { id, cs: self }
     }
 
-    /// N-ary sum. More efficient than chaining binary `+`
-    /// for linear combinations (avoids deep Add chains).
+    /// Sums `children` in one node, where a chain
+    /// of `+` would nest one node per term.
     pub fn sum(&self, children: &[Expr<'_, F>]) -> Expr<'_, F> {
         let ids: Vec<ExprId> = children.iter().map(|e| e.id).collect();
         let id = self.inner.borrow_mut().arena.sum(ids);
@@ -136,11 +126,7 @@ impl<F: TowerField> ConstraintSystem<F> {
     // Constraint Registration
     // ===========================================================
 
-    /// Register a constraint:
-    /// `expr = 0`.
-    ///
-    /// The expression must evaluate to zero
-    /// for every valid row in the execution trace.
+    /// Adds `expr = 0`, which must hold on every row.
     pub fn constrain(&self, expr: Expr<'_, F>) {
         let mut inner = self.inner.borrow_mut();
         inner.roots.push(expr.id);
@@ -157,11 +143,7 @@ impl<F: TowerField> ConstraintSystem<F> {
     // Built-in Gadgets
     // ===========================================================
 
-    /// Assert that `s` is boolean:
-    /// `s * (s + 1) = 0`.
-    ///
-    /// In GF(2^k), `s + 1` equals `s - 1`.
-    /// Enforces `s ∈ {0, 1}`.
+    /// Holds `s` to 0 or 1 by adding `s · (s + 1) = 0`.
     pub fn assert_boolean(&self, s: Expr<'_, F>) {
         // s * s + s = 0  (expanded form of s*(s+1)=0)
         let sq = s * s;
@@ -170,22 +152,13 @@ impl<F: TowerField> ConstraintSystem<F> {
         self.constrain_named("boolean", expr);
     }
 
-    /// Assert that `body = 0` whenever `sel = 1`.
-    ///
-    /// Registers `sel * body = 0`.
-    /// When `sel = 0`, the constraint
-    /// is trivially satisfied.
+    /// Zeroes `body` on the rows where `sel` is one, by adding `sel · body = 0`.
     pub fn assert_zero_when(&self, sel: Expr<'_, F>, body: Expr<'_, F>) {
         self.constrain_named("zero_when", sel * body);
     }
 
-    /// Assert that exactly
-    /// one selector is active.
-    /// Enforces:
-    /// sum(selectors) = 1.
-    ///
-    /// In GF(2^k):
-    /// sum(s_i) + 1 = 0.
+    /// Adds `Σ selectors = 1`, which 0/1 selectors meet in
+    /// characteristic two when an odd number of them are one.
     pub fn assert_one_hot(&self, selectors: &[Expr<'_, F>]) {
         let s = self.sum(selectors);
         let one = self.one();
@@ -193,13 +166,13 @@ impl<F: TowerField> ConstraintSystem<F> {
         self.constrain_named("one_hot", s + one);
     }
 
-    /// Roots registered so far.
+    /// Counts the constraints added.
     pub fn num_roots(&self) -> usize {
         self.inner.borrow().roots.len()
     }
 
-    /// Append another AST's nodes and roots,
-    /// preserving this builder's root order.
+    /// Appends `other`'s nodes and roots after this
+    /// builder's, whose roots keep their order.
     pub fn merge_ast(&self, other: ConstraintAst<F>) {
         let mut inner = self.inner.borrow_mut();
         let mut ast = ConstraintAst {
@@ -219,13 +192,7 @@ impl<F: TowerField> ConstraintSystem<F> {
     // Compile
     // ===========================================================
 
-    /// Consume the builder and
-    /// produce a `ConstraintAst`.
-    ///
-    /// All `Expr` handles must be
-    /// dropped before calling this
-    /// (enforced by the borrow checker,
-    /// `build` takes `self`).
+    /// Finishes the system into its AST.
     pub fn build(self) -> ConstraintAst<F> {
         let inner = self.inner.into_inner();
         ConstraintAst {
@@ -246,10 +213,8 @@ impl<F: TowerField> Default for ConstraintSystem<F> {
 // EXPRESSION HANDLE
 // =================================================================
 
-/// Lightweight handle to a DAG node in a `ConstraintSystem`.
-///
-/// Supports `+`, `*`, `-` via operator overloading.
-/// `Sub` delegates to `Add` (correct for GF(2^k) only).
+/// A node of a `ConstraintSystem`'s DAG, combined by `+`,
+/// `*` and `-`, where `-` is `+` in characteristic two.
 #[derive(Clone, Copy)]
 pub struct Expr<'a, F: TowerField> {
     pub(crate) id: ExprId,

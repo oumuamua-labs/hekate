@@ -2,6 +2,36 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
+//! Buses join tables through logUp, each endpoint a `PermutationCheckSpec`.
+//! A chiplet declares its bus once as a `Service`, and the host's
+//! requests and the chiplet's responses derive their specs from it.
+//!
+//! # Examples
+//!
+//! ```
+//! use hekate_program::permutation::{BusKind, Service, ServiceSlot};
+//!
+//! // Two words and a domain constant, with the clock that
+//! // pairs the t-th request with the t-th response
+//! let service = Service {
+//!     bus_id: "xor_service",
+//!     kind: BusKind::Permutation,
+//!     slots: vec![
+//!         ServiceSlot::Value(b"input"),
+//!         ServiceSlot::Value(b"output"),
+//!         ServiceSlot::Const(b"domain", 7),
+//!         ServiceSlot::EmitRank,
+//!     ],
+//! };
+//!
+//! // The host's columns 0 and 1 under its selector 2 request what
+//! // the chiplet's columns 4 and 5 answer under its selector 6
+//! let request = service.request(&[0, 1], 2)?;
+//! let response = service.respond(&[4, 5], 6)?;
+//! assert_eq!(request.sources.len(), response.sources.len());
+//! # Ok::<(), hekate_core::errors::Error>(())
+//! ```
+
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -24,8 +54,8 @@ pub use rank::{
     validate_ordered_emits,
 };
 
-/// Slot identity;
-/// position fixes the `β` power, never the label.
+/// A key slot's label, which names the slot while
+/// its position fixes the slot's `β` power.
 pub type ChallengeLabel = &'static [u8];
 
 /// Clock slot of an ordered service bus, on both endpoints.
@@ -155,16 +185,15 @@ impl AlphaSchedule {
 /// its `h` column, a Permutation key closing with the bus tag.
 ///
 /// # Security
-/// `Permutation` kind cancels in char-2 by multiset parity;
-/// endpoints with even per-key multiplicity collapse silently.
-/// Use `Source::EmitRank` or a row-index source in the key to force
-/// per-row uniqueness, or switch to `BusKind::Lookup` for positional binding.
+/// A `Permutation` bus cancels by multiset parity in characteristic
+/// two, and a key its endpoints repeat an even number of times
+/// vanishes silently. An `EmitRank` or row-index source makes
+/// each row's key unique, and `BusKind::Lookup` binds positions.
 #[derive(Clone, Debug)]
 pub struct PermutationCheckSpec {
     pub kind: BusKind,
 
-    /// Key sources;
-    /// slot order fixes the `β` schedule.
+    /// The key's sources, whose slot order fixes the `β` schedule.
     pub sources: Vec<(Source, ChallengeLabel)>,
 
     /// Selector column gating the row's `h`.
@@ -644,10 +673,8 @@ pub fn validate_bus_tags<'a, F: TowerField>(
     Ok(())
 }
 
-/// Folds `table_rows` into `heights` for each
-/// `Lookup`-kind spec, taking the running max.
-/// Used to derive the per-bus `N_max` absorbed
-/// into the transcript before `r_bus` is drawn.
+/// Folds `table_rows` into `heights` for each `Lookup` spec, keeping the
+/// running max, the per-bus `N_max` absorbed before `r_bus` is drawn.
 pub fn accumulate_lookup_heights(
     specs: &[(String, PermutationCheckSpec)],
     table_rows: u64,

@@ -2,6 +2,26 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
+//! A verifier pins a program by its id, the hash of one byte stream that writes
+//! every table's layout, constraints, boundaries, buses and fixed columns.
+//!
+//! # Examples
+//!
+//! ```
+//! # use hekate_core::trace::ColumnType;
+//! # use hekate_math::Block256 as F;
+//! # use hekate_program::circuit::Circuit;
+//! # fn main() -> hekate_core::errors::Result<()> {
+//! # let mut cx = Circuit::<F>::new("Tiny", 8)?;
+//! # cx.schema(&[ColumnType::B32]);
+//! # let program = cx.compile()?;
+//! // The id a verifier pins for this program
+//! let id = hekate_program::digest::program_id(&program)?;
+//! assert_eq!(id, program.program_id());
+//! # Ok(())
+//! # }
+//! ```
+
 use crate::chiplet::ChipletDef;
 use crate::constraint::{BoundaryTarget, ConstraintAst, ConstraintExpr, ExprId};
 use crate::expander::ExpansionEntry;
@@ -116,8 +136,8 @@ pub fn program_id_hex<F: TowerField, P: Program<F>>(program: &P) -> errors::Resu
     Ok(s)
 }
 
-/// Returns `program_id` for a program whose chiplet definitions the caller already built.
-/// Fails where `ChipletDef::from_main_table` does.
+/// Computes `program_id` for a program whose chiplet definitions the
+/// caller built already, failing where `ChipletDef::from_main_table` does.
 pub fn program_id_of<F: TowerField, P: Program<F>>(
     program: &P,
     chiplet_defs: &[ChipletDef<F>],
@@ -129,7 +149,8 @@ pub fn program_id_of<F: TowerField, P: Program<F>>(
     Ok(h.finalize())
 }
 
-/// Returns the id of the program these parts describe, the id `program_id` gives for it.
+/// Computes the id of the program these parts
+/// describe, the one `program_id` gives for it.
 pub fn program_id_from_parts<F: TowerField>(
     main: &ChipletDef<F>,
     num_public_inputs: usize,
@@ -150,7 +171,8 @@ pub fn program_id_from_parts<F: TowerField>(
     h.finalize()
 }
 
-/// Returns the bytes `program_id` hashes, for checkers that decode the program an id pins.
+/// Writes the bytes `program_id` hashes, for
+/// checkers that decode the program an id pins.
 pub fn program_preimage<F: TowerField, P: Program<F>>(program: &P) -> errors::Result<Vec<u8>> {
     let mut h = Absorb {
         sink: Keeping,

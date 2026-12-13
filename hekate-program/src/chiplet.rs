@@ -2,12 +2,43 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Independent AIR Chiplet definitions.
+//! A `ChipletDef` snapshots a chiplet's `Air` into an owned
+//! table, which a program attaches with its own trace and
+//! ZeroCheck and joins to its other tables by logUp buses.
 //!
-//! A `ChipletDef` snapshots a chiplet's full AIR
-//! (constraints, layout, bus specs) into an owned struct.
-//! The prover runs an independent ZeroCheck per chiplet.
-//! The LogUp bus reconnects chiplets to the main trace.
+//! # Examples
+//!
+//! ```
+//! use hekate_core::trace::ColumnType;
+//! use hekate_math::Block256 as F;
+//! use hekate_program::Air;
+//! use hekate_program::chiplet::ChipletDef;
+//! use hekate_program::circuit::Circuit;
+//! use hekate_program::constraint::ConstraintAst;
+//! use hekate_program::constraint::builder::ConstraintSystem;
+//!
+//! // A chiplet whose next A is A + B on every row
+//! #[derive(Clone)]
+//! struct Adder;
+//!
+//! impl Air<F> for Adder {
+//!     fn column_layout(&self) -> &[ColumnType] {
+//!         &[ColumnType::B32, ColumnType::B32]
+//!     }
+//!
+//!     fn constraint_ast(&self) -> ConstraintAst<F> {
+//!         let cs = ConstraintSystem::<F>::new();
+//!         cs.constrain(cs.next(0) + cs.col(0) + cs.col(1));
+//!         cs.build()
+//!     }
+//! }
+//!
+//! # fn main() -> hekate_core::errors::Result<()> {
+//! let mut cx = Circuit::<F>::new("Host", 8)?;
+//! cx.attach(ChipletDef::from_air(&Adder)?);
+//! # Ok(())
+//! # }
+//! ```
 
 use alloc::string::String;
 use alloc::vec::Vec;
