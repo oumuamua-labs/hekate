@@ -55,6 +55,7 @@ table-math = ["hekate-math/table-math", "hekate-verifier/table-math"]
 dhat-heap = ["dep:dhat"]
 ct = ["hekate-prover-sys/ct"]
 public = ["hekate-prover-sys/public"]
+transcript-trace = ["hekate-verifier/transcript-trace"]
 
 [dependencies]
 hekate-core = { workspace = true }
@@ -65,6 +66,11 @@ hekate-gadgets = { workspace = true }
 hekate-verifier = { workspace = true }
 rayon = { version = "1.11", optional = true }
 dhat = { version = "0.3", optional = true }
+
+[[test]]
+name = "formal_cross"
+path = "tests/formal_cross/main.rs"
+required-features = ["transcript-trace"]
 
 [dev-dependencies]
 hekate-prover-sys = { workspace = true }
