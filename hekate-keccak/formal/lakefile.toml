@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 Andrei Kochergin <andrei@oumuamua.dev>
+# SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
+# SPDX-License-Identifier: AGPL-3.0-only
+
+name = "hekate-keccak"
+version = "0.13.0"
+defaultTargets = ["HekateKeccak"]
+packagesDir = "../../formal/.lake/packages"
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+warningAsError = true
+
+[[require]]
+name = "hekate"
+path = "../../formal"
+
+[[lean_lib]]
+name = "HekateKeccak"
+globs = ["HekateKeccak.*"]
