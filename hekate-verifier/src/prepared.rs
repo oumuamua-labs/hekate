@@ -159,7 +159,12 @@ impl<F: TowerField> PreparedProgram<F> {
         // One read: the id hashes the table the proofs are checked against
         let main = ChipletDef::from_main_table(program)?;
         let chiplets = program.chiplet_defs()?;
+        let inline_chiplets = program.inline_chiplets()?;
         let num_public_inputs = program.num_public_inputs();
+
+        for def in [&main].into_iter().chain(&chiplets).chain(&inline_chiplets) {
+            check_cell_columns(def.statics().ast)?;
+        }
 
         for def in [&main].into_iter().chain(&chiplets) {
             validate_fixed_columns(def.pins(), Air::<F>::virtual_column_layout(def), None)?;
@@ -200,7 +205,7 @@ impl<F: TowerField> PreparedProgram<F> {
             &main,
             num_public_inputs,
             &chiplets,
-            &program.inline_chiplets()?,
+            &inline_chiplets,
             &program.inline_chiplet_kernels(),
         );
 
@@ -397,6 +402,31 @@ fn check_next_reads<F: TowerField>(
     Ok(())
 }
 
+/// Errs on a cell past `u32::MAX`, since the program id writes
+/// a column in four bytes and a wider one would name another.
+/// The match has no wildcard arm, as in `check_next_reads`.
+fn check_cell_columns<F: TowerField>(ast: &ConstraintAst<F>) -> errors::Result<()> {
+    for id in 0..ast.arena.len() as u32 {
+        let fits = match ast.arena.get(ExprId(id)) {
+            ConstraintExpr::Cell(cell) => u32::try_from(cell.col_idx).is_ok(),
+            ConstraintExpr::Const(_)
+            | ConstraintExpr::Add(..)
+            | ConstraintExpr::Mul(..)
+            | ConstraintExpr::Scale(..)
+            | ConstraintExpr::Sum(_) => true,
+        };
+
+        if !fits {
+            return Err(errors::Error::Protocol {
+                protocol: "verifier",
+                message: "AST reads a column past u32::MAX, which the program id cannot write",
+            });
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,6 +489,44 @@ mod tests {
     }
 
     impl Program<F> for Narrowed {}
+
+    #[derive(Clone)]
+    struct Column(usize);
+
+    impl Air<F> for Column {
+        fn column_layout(&self) -> &[ColumnType] {
+            &[ColumnType::B32]
+        }
+
+        fn constraint_ast(&self) -> ConstraintAst<F> {
+            let cs = ConstraintSystem::<F>::new();
+            cs.constrain(cs.col(self.0));
+
+            cs.build()
+        }
+    }
+
+    impl Program<F> for Column {}
+
+    /// Main table on column 0, inlining chiplet on column `.0`.
+    #[derive(Clone)]
+    struct Inlined(usize);
+
+    impl Air<F> for Inlined {
+        fn column_layout(&self) -> &[ColumnType] {
+            &[ColumnType::B32]
+        }
+
+        fn constraint_ast(&self) -> ConstraintAst<F> {
+            Column(0).constraint_ast()
+        }
+
+        fn inline_chiplets(&self) -> errors::Result<Vec<ChipletDef<F>>> {
+            Ok(vec![ChipletDef::from_air(&Column(self.0))?])
+        }
+    }
+
+    impl Program<F> for Inlined {}
 
     #[derive(Clone, Debug)]
     struct Twin(DefaultHasher);
@@ -534,6 +602,31 @@ mod tests {
             Some(errors::Error::Protocol {
                 protocol: "chiplet",
                 message: "virtual_column_layout does not match column_layout and virtual_expander",
+            })
+        );
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn prepare_refuses_column_past_u32() {
+        assert_eq!(
+            PreparedProgram::new(&Column(u32::MAX as usize + 1), &Config::default()).err(),
+            Some(errors::Error::Protocol {
+                protocol: "verifier",
+                message: "AST reads a column past u32::MAX, which the program id cannot write",
+            })
+        );
+    }
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn prepare_refuses_inline_column_past_u32() {
+        assert!(PreparedProgram::new(&Inlined(0), &Config::default()).is_ok());
+        assert_eq!(
+            PreparedProgram::new(&Inlined(u32::MAX as usize + 1), &Config::default()).err(),
+            Some(errors::Error::Protocol {
+                protocol: "verifier",
+                message: "AST reads a column past u32::MAX, which the program id cannot write",
             })
         );
     }
