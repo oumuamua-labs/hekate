@@ -9,15 +9,17 @@ use core::marker::PhantomData;
 use core::num::NonZeroU64;
 use hekate_math::TowerField;
 
+const CHALLENGE_BYTES: usize = 32;
+
 pub type Result<T> = core::result::Result<T, Error>;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
-    /// Field is wider than a single hash output; a raw squeeze
-    /// cannot deliver enough entropy for a challenge.
+    /// Field is wider than the `CHALLENGE_BYTES` a challenge
+    /// reads, too few for a uniform element of it.
     FieldTooLargeForChallenge {
         field_bytes: usize,
-        max_entropy_bytes: usize,
+        challenge_bytes: usize,
     },
     EmptyIndexRange,
 }
@@ -27,10 +29,10 @@ impl fmt::Display for Error {
         match self {
             Self::FieldTooLargeForChallenge {
                 field_bytes,
-                max_entropy_bytes,
+                challenge_bytes,
             } => write!(
                 f,
-                "field too large for transcript entropy: field_bytes={field_bytes}, max_entropy_bytes={max_entropy_bytes}",
+                "field of {field_bytes} bytes is wider than the {challenge_bytes} bytes a challenge reads",
             ),
             Self::EmptyIndexRange => write!(f, "index challenge over an empty range"),
         }
@@ -180,16 +182,26 @@ impl<H: Hasher> Transcript<H> {
     }
 
     /// Draw a field challenge via the wide-pipe Fiat-Shamir pattern:
-    /// finalize a clone of the running hasher (preserving full
-    /// internal entropy), then re-absorb the digest;
-    /// the next challenge depends on this one.
+    /// finalize a clone of the running hasher (preserving full internal entropy),
+    /// then re-absorb the digest; the next challenge depends on this one.
     pub fn challenge_field<F: TowerField>(&mut self, label: &'static [u8]) -> Result<F> {
+        let field_bytes = size_of::<F>();
+
+        if field_bytes > CHALLENGE_BYTES {
+            return Err(Error::FieldTooLargeForChallenge {
+                field_bytes,
+                challenge_bytes: CHALLENGE_BYTES,
+            });
+        }
+
         let digest = self.squeeze(label);
 
         #[cfg(feature = "transcript-trace")]
         self.trace.push(TranscriptOp::ChallengeField { label });
 
-        Self::bytes_to_field(digest.as_ref())
+        let leading: [u8; CHALLENGE_BYTES] = digest.leading();
+
+        Ok(F::from_uniform_bytes(&leading))
     }
 
     /// Draws `count` indices below `bound`, one per 8-byte
@@ -230,30 +242,6 @@ impl<H: Hasher> Transcript<H> {
         Ok(indices)
     }
 
-    fn bytes_to_field<F: TowerField>(bytes: &[u8]) -> Result<F> {
-        let size = size_of::<F>();
-        let max_entropy_bytes = H::Digest::BYTES;
-
-        if size > max_entropy_bytes {
-            return Err(Error::FieldTooLargeForChallenge {
-                field_bytes: size,
-                max_entropy_bytes,
-            });
-        }
-
-        // SAFETY:
-        // every bit pattern is a valid
-        // binary-field element, so raw-copy
-        // from the digest is sound.
-        let mut elem = F::default();
-        unsafe {
-            let elem_ptr = &mut elem as *mut F as *mut u8;
-            core::ptr::copy_nonoverlapping(bytes.as_ptr(), elem_ptr, size);
-        }
-
-        Ok(elem)
-    }
-
     fn squeeze(&mut self, label: &'static [u8]) -> H::Digest {
         self.absorb_label(label);
 
@@ -285,7 +273,7 @@ fn payload_digest<H: Hasher>(bytes: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hekate_math::{Block128, CanonicalSerialize};
+    use hekate_math::{Bit, Block128, Block256, CanonicalSerialize};
 
     type D = <DefaultHasher as Hasher>::Digest;
 
@@ -312,6 +300,16 @@ mod tests {
         fn finalize_reset(&mut self) -> D {
             DefaultHasher::digest(&core::mem::take(&mut self.bytes))
         }
+    }
+
+    fn known_answers<H: Hasher>() -> (Block256, Block128) {
+        let mut transcript = Transcript::<H>::new(b"hekate-kat");
+        transcript.append_u64(b"n", 7);
+
+        (
+            transcript.challenge_field(b"c256").unwrap(),
+            transcript.challenge_field(b"c128").unwrap(),
+        )
     }
 
     #[test]
@@ -393,5 +391,67 @@ mod tests {
         let long = Transcript::<Recorder>::new(b"app\0");
 
         assert_ne!(short.hasher.bytes, long.hasher.bytes);
+    }
+
+    #[test]
+    fn challenge_known_answers() {
+        // Drawn at `e044d6a`; other values here
+        // change every proof's challenges.
+        #[cfg(feature = "blake3")]
+        assert_eq!(
+            known_answers::<crate::blake3::Blake3Hasher>(),
+            (
+                Block256([
+                    0x3be764587a0b25604115e36cc4b224d5,
+                    0xf6d50634b8783b9e694356c83acfc770,
+                ]),
+                Block128(0xaf76d883fbb6581a05765711252faf46),
+            ),
+        );
+
+        #[cfg(feature = "sha2")]
+        assert_eq!(
+            known_answers::<crate::sha256::Sha256Hasher>(),
+            (
+                Block256([
+                    0x9da068b68c184c907161ac560b7e3347,
+                    0x1ad5619a41fa935ea1d064eeb589d423,
+                ]),
+                Block128(0x7ee1e6e2c4f8ccd03c037eda5d162385),
+            ),
+        );
+
+        #[cfg(feature = "sha3")]
+        assert_eq!(
+            known_answers::<crate::sha3::Sha3_256Hasher>(),
+            (
+                Block256([
+                    0x3c8a061b5da407aa3e936a9fa1c65396,
+                    0x7e286e7c683257f0af41968830d3f435,
+                ]),
+                Block128(0x62f3e2fcacb0273cc762694f967147b4),
+            ),
+        );
+
+        #[cfg(feature = "shake256")]
+        assert_eq!(
+            known_answers::<crate::shake256::Shake256Hasher>(),
+            (
+                Block256([
+                    0x0f35f36af433c2136e9ff1ef369ac705,
+                    0xccd21f21fc416ac90100ea35ef682a00,
+                ]),
+                Block128(0x048bbccfafc777309397faa4cbd627cb),
+            ),
+        );
+    }
+
+    #[test]
+    fn bit_challenges_are_bits() {
+        let mut transcript = Transcript::<DefaultHasher>::new(b"bits");
+        for _ in 0..64 {
+            let bit: Bit = transcript.challenge_field(b"bit").unwrap();
+            assert!(bit == Bit::ZERO || bit == Bit::ONE);
+        }
     }
 }
