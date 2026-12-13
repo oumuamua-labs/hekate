@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 Andrei Kochergin <andrei@oumuamua.dev>
+# SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# The source of each crate a transcription cites: this workspace's at the same
+# commit, with `program_id`, an integration test of hekate-program, at its root
+# file, and hekate-math from the archive the workspace's lock pins by checksum.
+# hekate-sdk is cited by full path alone, its wire types sharing the program's names.
+
+[crates]
+hekate_core = { path = "../hekate-core" }
+hekate_crypto = { path = "../hekate-crypto" }
+hekate_program = { path = "../hekate-program" }
+hekate_sdk = { path = "../hekate-sdk", anchors = false }
+hekate_verifier = { path = "../hekate-verifier" }
+hekate_math = { registry = "hekate-math", lock = "../Cargo.lock" }
+program_id = { root = "../hekate-program/tests/program_id.rs" }
