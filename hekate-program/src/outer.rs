@@ -2,6 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
+//! The outer statement under zero knowledge, the rows of
+//! the verifier's algebraic predicate that the zk-Ligero
+//! argument proves over every masked scalar and claim.
+
 use crate::chiplet::ChipletDef;
 use crate::constraint::{BoundaryConstraint, ConstraintAst, ConstraintExpr, ExprId};
 use crate::expander::{
@@ -1749,9 +1753,8 @@ pub fn bus_sum_row<F: TowerField + HardwareField>(endpoints: &[(u32, Flat<F>)]) 
     }
 }
 
-/// PAD oracle rows: the pad in [`OuterLayout::slot`] order,
-/// `filler` (exactly `pad_rows · (code_len - message_len)`
-/// entries) on the message tail.
+/// PAD oracle rows: the pad in [`OuterLayout::slot`] order, `filler`
+/// (exactly `pad_rows · (code_len - message_len)` entries) on the message tail.
 pub fn build_pad_rows<F: TowerField + HardwareField>(
     layout: &OuterLayout,
     pad: &[Flat<F>],
@@ -1766,8 +1769,8 @@ pub fn build_pad_rows<F: TowerField + HardwareField>(
     })
 }
 
-/// CLAIMS oracle rows: the claims in [`OuterLayout::slot`] order, `filler`
-/// (exactly `claim_rows · (code_len - message_len)` entries) on the message tail.
+/// Builds the CLAIMS oracle rows, the claims in [`OuterLayout::slot`] order.
+/// The message tail holds `filler`, its `claim_rows · (code_len - message_len)` entries.
 pub fn build_claim_rows<F: TowerField + HardwareField>(
     layout: &OuterLayout,
     claims: &[Flat<F>],
@@ -2626,6 +2629,7 @@ fn add_form<F: TowerField + HardwareField>(row: &mut AffineRow<F>, form: &Form<F
 mod tests {
     use super::*;
     use crate::ProgramCell;
+    use crate::circuit::Circuit;
     use crate::constraint::ConstraintArena;
     use crate::permutation::Source;
     use crate::predicate::wire_values;
@@ -4474,5 +4478,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn degree_past_interpolation_refused() {
+        let program = |degree: usize| {
+            let mut cx = Circuit::<F>::new("Wide", 2).unwrap();
+
+            let cols = cx.columns(degree, ColumnType::Bit);
+            let cs = cx.cs();
+
+            let product = cols
+                .iter()
+                .map(|col| cs.col(col.index()))
+                .reduce(|acc, x| acc * x);
+
+            cs.constrain(product.unwrap());
+
+            cx.compile().unwrap()
+        };
+
+        let fits = program(MAX_POINTS - 2);
+        let past = program(MAX_POINTS - 1);
+
+        assert!(TableShape::from_air(&fits, &fits.statics()).is_ok());
+        assert!(matches!(
+            TableShape::from_air(&past, &past.statics()),
+            Err(errors::Error::Protocol {
+                message: "sumcheck degree exceeds the interpolation stack bound",
+                ..
+            })
+        ));
     }
 }
