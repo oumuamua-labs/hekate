@@ -1,0 +1,816 @@
+hekate-formal-cross 2
+case buses
+digest 32
+preimage 68656b6174652d70726f6772616d2d69642d76320a00000000000000466f726d616c486f73740f000000000000000300030002020003010003000300030500000000000000010100000000000000000000000000000000000000000000000000000000000000000100000000020000000001000000000000000000030200000003000000010000000000000004000000000000000000000007000000000000000d00000000000000666f726d616c5f73717561726500020000000000000000000000000000000012000000000000006b617070615f7371756172655f76616c756506000f000000000000006b617070615f656d69745f72616e6b01010000000000000000000c00000000000000666f726d616c5f747769737400030000000000000000020000000000000011000000000000006b617070615f74776973745f76616c756503577100000000000000000000000000000f000000000000006b617070615f74776973745f74616706000f000000000000006b617070615f656d69745f72616e6b01030000000000000000000a00000000000000666f726d616c5f726f77000300000000000000010200000000000000040000000000000005000000000000000e000000000000006b617070615f726f775f706169720400000000000000000d000000000000006b617070615f726f775f636c6b030d0000000000000000000000000000000d000000000000006b617070615f726f775f74616701060000000000000000000c00000000000000666f726d616c5f706861736500030000000000000000070000000000000011000000000000006b617070615f70686173655f76616c75650508000000000000000b000000000000006b617070615f70686173650201000000000000000f000000000000006b617070615f70686173655f636c6b01090000000000000000000b00000000000000666f726d616c5f70616972000200000000000000000a0000000000000010000000000000006b617070615f706169725f76616c75650400000000000000000e000000000000006b617070615f706169725f636c6b010b0000000000000000000d00000000000000666f726d616c5f6c6f6f6b7570010100000000000000000c0000000000000012000000000000006b617070615f6c6f6f6b75705f76616c7565010d0000000000000000000a00000000000000666f726d616c5f616c6c000200000000000000000e000000000000000f000000000000006b617070615f616c6c5f76616c75650400000000000000000d000000000000006b617070615f616c6c5f636c6b00000003000000000000000700000000000000466f726d616c410a0000000000000003000202000301000303080000000000000001010000000000000000000000000000000000000000000000000000000000000000010000000002000000000100000000000000000003020000000300000003010000000100000003050000000100000002060000000100000002000000000000000400000007000000010000000000000009000000000000000000000000000000010100ed5e0000000000000000000000000000000000000000000000000000000004000000000000000d00000000000000666f726d616c5f73717561726500020000000000000000000000000000000012000000000000006b617070615f7371756172655f76616c756506010f000000000000006b617070615f656d69745f72616e6b01010000000000000000000a00000000000000666f726d616c5f726f77000300000000000000010200000000000000020000000000000003000000000000000e000000000000006b617070615f726f775f706169720400000000000000000d000000000000006b617070615f726f775f636c6b030d0000000000000000000000000000000d000000000000006b617070615f726f775f74616701040000000000000000000c00000000000000666f726d616c5f706861736500030000000000000000050000000000000011000000000000006b617070615f70686173655f76616c75650506000000000000000b000000000000006b617070615f70686173650201000000000000000f000000000000006b617070615f70686173655f636c6b01070000000000000000000a00000000000000666f726d616c5f616c6c0002000000000000000008000000000000000f000000000000006b617070615f616c6c5f76616c75650400000000000000000d000000000000006b617070615f616c6c5f636c6b000000040000000000000001000000000000000304000000000000000400000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000004000000000000000404000000000000000200000000000000010000000000000000000000000000000000000000000000000000000000000006000000000000000100000000000000000000000000000000000000000000000000000000000000070000000000000001000000000000000000000000000000000000000000000000000000000000000b00000000000000010000000000000000000000000000000000000000000000000000000000000006000000000000000302000000000000000200000000000000050000000000000000000000000000000000000000000000000000000000000009000000000000000000000000000000000000000000000000000000000000000700000000000000030800000000000000080000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000700000000000000466f726d616c420900000000000000030003000003000300080000000000000000030000000000040000000003000000000100000001010000000000000000000000000000000000000000000000000000000000000000010000000002030000000400000000000000000003050000000600000002000000000000000200000007000000000000000000000004000000000000000c00000000000000666f726d616c5f747769737400030000000000000000000000000000000011000000000000006b617070615f74776973745f76616c756503577100000000000000000000000000000f000000000000006b617070615f74776973745f74616706010f000000000000006b617070615f656d69745f72616e6b01010000000000000000000d00000000000000666f726d616c5f73717561726500020000000000000000070000000000000012000000000000006b617070615f7371756172655f76616c756506000f000000000000006b617070615f656d69745f72616e6b01080000000000000000000b00000000000000666f726d616c5f7061697200020000000000000000020000000000000010000000000000006b617070615f706169725f76616c75650400000000000000000e000000000000006b617070615f706169725f636c6b010300000000000000010400000000000000000d00000000000000666f726d616c5f6c6f6f6b757001020000000000000000050000000000000012000000000000006b617070615f6c6f6f6b75705f76616c7565030000000000000000000000000000000010000000000000006b617070615f6c6f6f6b75705f7061640106000000000000000000050000000000000001000000000000000404000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000002000000000000000100000000000000000000000000000000000000000000000000000000000000050000000000000001000000000000000000000000000000000000000000000000000000000000000700000000000000010000000000000000000000000000000000000000000000000000000000000003000000000000000401000000000000000100000000000000010000000000000000000000000000000000000000000000000000000000000004000000000000000401000000000000000400000000000000010000000000000000000000000000000000000000000000000000000000000006000000000000000402000000000000000200000000000000010000000000000000000000000000000000000000000000000000000000000006000000000000000100000000000000000000000000000000000000000000000000000000000000080000000000000004040000000000000001000000000000000100000000000000000000000000000000000000000000000000000000000000030000000000000001000000000000000000000000000000000000000000000000000000000000000400000000000000010000000000000000000000000000000000000000000000000000000000000006000000000000000100000000000000000000000000000000000000000000000000000000000000000700000000000000466f726d616c43010000000000000000030000000000000000000000000003000000000000000002010000000000000001000000000000000200000000000000000000000000000000000000000000000000000000000700000000000000010000000000000006040000000000000004000000000000000000000000000000040000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000300000000000000070200000000000000020000000000000002000000000000000100000000000000020000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000040000000000000001000000000000000a000000000000000400000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000006000000000000000510000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000080000000000000003020000000000000002000000000000000500000000000000000000000000000000000000000000000000000000000000090000000000000000000000000000000000000000000000000000000000000009000000000000000308000000000000000800000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000b0000000000000004020000000000000001000000000000000100000000000000000000000000000000000000000000000000000000000000040000000000000001000000000000000000000000000000000000000000000000000000000000000d0000000000000004020000000000000002000000000000000100000000000000000000000000000000000000000000000000000000000000060000000000000001000000000000000000000000000000000000000000000000000000000000000f00000000000000000000000000000000000000000000000000000000000000
+heights 4 4 3 9
+public
+table 0 15
+col 987ecb8b 0 0 0 a2cde747 0 0 0 ad1d0305 0 0 0 b7ec1ec1 0 0 0
+col 1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0
+col 0 19e7a62f 0 2436c1ed 0 0 0 0 0 0 2e85dda9 0 0 3954f967 0 0
+col 0 1 0 1 0 0 0 0 0 0 1 0 0 1 0 0
+col f661 121e 2ddb 4998 6555 8112 9ccf b88b d448 f005 bc2 277f 433c 5ef9 7ab6 9672
+col d107 ecc3 880 243d 3ffa 5bb7 7774 9331 aeed caaa e667 224 1de1 399e 555b 7117
+col 0 0 1 0 0 0 1 1 0 0 0 1 0 0 0 0
+col 8f09abac 99d8c769 a427e325 aef6fee2 b9461a9f c395365c ce645219 d8b36dd6 e3028993 edd1a54f f820c10c 2efdcc9 d3ef886 178e1443 225d3000 2cac4bbd
+col 5 9 5 9 5 9 5 9 5 9 5 9 5 9 5 9
+col 0 0 0 1 0 0 0 0 0 0 0 1 0 0 0 0
+col 10f28651 1b41a20e 2590bdca 305fd987 3aaef544 457e1101 4fcd2cbe 5a1c487b 64eb6438 6f3a7ff5 79899bb1 8458b76e 8ea7d32b 9976eee8 a3c60aa5 ae152662
+col 0 1 0 0 1 0 0 0 0 0 0 0 0 0 0 0
+col 925b60f6 9caa7cb3 a7799870 b1c8b42c bc17cfe9 c6e6eba6 d1360763 db852320 e6543edd f0a35a9a fb727656 5c19213 1010add0 1adfc98d 252ee54a 2ffe0107
+col 0 0 1 0 0 0 1 0 0 0 0 0 0 0 0 0
+col 13c43b9b 1e135758 28e27315 33318ed2 3d80aa8e 484fc64b 529ee208 5d6dfdc5 67bd1982 720c353f 7cdb50fc 872a6cb8 91f98875 9c48a432 a697bfef b166dbac
+table 1 10
+col 0 987ecb8b 0 a2cde747 0 ad1d0305 0 b7ec1ec1 0 9b5080d5 0 a59f9c91 0 b06eb84f 0 babdd40b
+col 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1
+col f661 121e 2ddb 4998 6555 8112 9ccf b88b d448 f005 bc2 277f 433c 5ef9 7ab6 9672
+col d107 ecc3 880 243d 3ffa 5bb7 7774 9331 aeed caaa e667 224 1de1 399e 555b 7117
+col 0 0 1 0 0 0 1 1 0 0 0 1 0 0 0 0
+col 8f09abac 99d8c769 a427e325 aef6fee2 b9461a9f c395365c ce645219 d8b36dd6 e3028993 edd1a54f f820c10c 2efdcc9 d3ef886 178e1443 225d3000 2cac4bbd
+col 5 9 5 9 5 9 5 9 5 9 5 9 5 9 5 9
+col 0 0 0 1 0 0 0 0 0 0 0 1 0 0 0 0
+col 13c43b9b 1e135758 28e27315 33318ed2 3d80aa8e 484fc64b 529ee208 5d6dfdc5 67bd1982 720c353f 7cdb50fc 872a6cb8 91f98875 9c48a432 a697bfef b166dbac
+col 5eed0001 9ffc31fd aa4b4dba b49a6977 bf698534 c9b8a0f0 d407bcad ded6d86a e925f427 f3f50fe4 fe442ba1 893475e 1362631a 1db17ed7 28009a94 32cfb651
+table 2 9
+col 19e7a62f 0 2436c1ed 0 0 2e85dda9 0 3954f967
+col 1 0 1 0 0 1 0 1
+col 10f28651 1b41a20e 2590bdca 305fd987 3aaef544 457e1101 4fcd2cbe 5a1c487b
+col 0 1 0 0 0 0 0 0
+col 0 0 0 0 1 0 0 0
+col 925b60f6 9caa7cb3 a7799870 b1c8b42c bc17cfe9 c6e6eba6 d1360763 db852320
+col 0 0 1 0 0 0 1 0
+col 0 9b5080d5 0 a59f9c91 b06eb84f 0 babdd40b 0
+col 0 1 0 1 1 0 1 0
+table 3 1
+col 1 0 1 0 1 1 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 0 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0 1 1 0 1 0 1 0
+break kept 1 1 1 1
+edit 3 0 0 0
+proof zero_knowledge 1
+proof base 1
+proof fixed_tree 1
+break permutation 1 1 1 0
+edit 0 0 4 1234
+proof zero_knowledge 0 outer/Linear
+proof base 0 bus_sum
+proof fixed_tree 0 bus_sum
+break rank_order 1 1 1 0
+edit 0 0 0 a2cde747
+edit 0 0 4 987ecb8b
+proof zero_knowledge 0 outer/Linear
+proof base 0 bus_sum
+proof fixed_tree 0 bus_sum
+break lookup 1 1 1 0
+edit 2 5 2 4321
+proof zero_knowledge 0 outer/Linear
+proof base 0 bus_sum
+proof fixed_tree 0 bus_sum
+break key 1 1 1 0
+edit 1 2 6 101
+proof zero_knowledge 0 outer/Linear
+proof base 0 bus_sum
+proof fixed_tree 0 bus_sum
+break row_index 1 1 1 0
+edit 0 4 2 9ccf
+edit 0 5 2 7774
+edit 0 4 6 2ddb
+edit 0 5 6 880
+proof zero_knowledge 0 outer/Linear
+proof base 0 bus_sum
+proof fixed_tree 0 bus_sum
+break paired 1 1 1 0
+edit 2 2 4 2222
+proof zero_knowledge 0 outer/Linear
+proof base 0 bus_sum
+proof fixed_tree 0 bus_sum
+break chiplet_boundary 1 0 1 1
+edit 1 9 0 5eed0000
+proof zero_knowledge 0 outer/Linear
+proof base 0 zerocheck/Chiplet(0)/Sumcheck
+proof fixed_tree 0 zerocheck/Chiplet(0)/Sumcheck
+break chiplet_rule 0 1 1 1
+edit 2 0 1 99
+proof zero_knowledge 0 outer/Linear
+proof base 0 zerocheck/Chiplet(1)/Sumcheck
+proof fixed_tree 0 zerocheck/Chiplet(1)/Sumcheck
+config zero_knowledge 1 4 1 2 1 1 0 4
+op m program_id
+op u num_columns 15
+op u num_rows 16
+op u zero_knowledge 1
+op u num_queries 4
+op u log_inv_rate 1
+op u fold_arity_log 2
+op u early_stop_vars 1
+op u merkle_arity_log 1
+op u fixed_tree 0
+op u outer_queries 4
+op u main_row_bytes 300
+op l public_input 0
+op m chiplet_name
+op u chiplet_num_rows 16
+op u chiplet_num_cols 10
+op u chiplet_row_bytes 120
+op u chiplet_bnd_col 9
+op u chiplet_bnd_row 0
+op u chiplet_bnd_kind 1
+op f chiplet_bnd_const
+op m chiplet_name
+op u chiplet_num_rows 8
+op u chiplet_num_cols 9
+op u chiplet_row_bytes 180
+op m chiplet_name
+op u chiplet_num_rows 512
+op u chiplet_num_cols 1
+op u chiplet_row_bytes 20
+op m trace_root
+op m pad_root
+op c bus_gamma
+op c bus_beta
+op u lookup_bus_count 1
+op m lookup_bus_id
+op u lookup_bus_n_max 16
+op m lookup_bus_id
+op c r_bus
+op c r_bus
+op c r_bus
+op c r_bus
+op m logup_h_root
+op u logup_claim_count 2
+op f logup_claim_sum
+op f logup_claim_sum
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l round_poly 5
+op c challenge_r
+op l round_poly 5
+op c challenge_r
+op l round_poly 5
+op c challenge_r
+op l round_poly 5
+op c challenge_r
+op f final_val
+op u logup_h_count 4
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op u logup_claim_count 4
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op f final_val
+op u logup_h_count 8
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op u logup_claim_count 0
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l skip_poly 48
+op c skip_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op f final_val
+op u logup_h_count 0
+op u logup_claim_count 7
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op f final_val
+op u logup_h_count 14
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op m claims_root
+op m eval_batch_start
+op c eval_eta
+op c eval_rho
+op c eval_rho
+op c eval_rho
+op c eval_rho
+op c eval_rho
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op f final_val
+op l eval_masters 7
+op l eval_masks 2
+op c fold_lambda
+op l fold_round 2
+op c fold_challenge
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op l fold_round 2
+op c fold_challenge
+op l fold_final_layer 1
+op i fold_query 4
+op f final_val
+op m aux_root
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op l outer_w_data 32
+op c outer_r_mask
+op c outer_r_mask
+op l outer_w_mask 64
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op l outer_q 64
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op l outer_p0 64
+op i outer_idx 4
+config base 0 4 1 1 1 1 0 4
+op m program_id
+op u num_columns 15
+op u num_rows 16
+op u zero_knowledge 0
+op u num_queries 4
+op u log_inv_rate 1
+op u fold_arity_log 1
+op u early_stop_vars 1
+op u merkle_arity_log 1
+op u fixed_tree 0
+op u outer_queries 4
+op u main_row_bytes 284
+op l public_input 0
+op m chiplet_name
+op u chiplet_num_rows 16
+op u chiplet_num_cols 10
+op u chiplet_row_bytes 104
+op u chiplet_bnd_col 9
+op u chiplet_bnd_row 0
+op u chiplet_bnd_kind 1
+op f chiplet_bnd_const
+op m chiplet_name
+op u chiplet_num_rows 8
+op u chiplet_num_cols 9
+op u chiplet_row_bytes 164
+op m chiplet_name
+op u chiplet_num_rows 512
+op u chiplet_num_cols 1
+op u chiplet_row_bytes 4
+op m trace_root
+op c bus_gamma
+op c bus_beta
+op u lookup_bus_count 1
+op m lookup_bus_id
+op u lookup_bus_n_max 16
+op m lookup_bus_id
+op c r_bus
+op c r_bus
+op c r_bus
+op c r_bus
+op m logup_h_root
+op u logup_claim_count 2
+op f logup_claim_sum
+op f logup_claim_sum
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l round_poly 5
+op c challenge_r
+op l round_poly 5
+op c challenge_r
+op l round_poly 5
+op c challenge_r
+op l round_poly 5
+op c challenge_r
+op f final_val
+op u logup_h_count 4
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op l claimed_val 18
+op u logup_claim_count 4
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op f final_val
+op u logup_h_count 8
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op l claimed_val 25
+op u logup_claim_count 0
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l skip_poly 48
+op c skip_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op f final_val
+op u logup_h_count 0
+op l claimed_val 1
+op u logup_claim_count 7
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op f final_val
+op u logup_h_count 14
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op l claimed_val 43
+op m eval_batch_start
+op c eval_eta
+op c eval_rho
+op c eval_rho
+op c eval_rho
+op c eval_rho
+op c eval_rho
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op f final_val
+op l eval_masters 7
+op l eval_masks 0
+op c fold_lambda
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op l fold_final_layer 2
+op i fold_query 4
+config fixed_tree 0 4 1 2 1 2 1 4
+op m program_id
+op u num_columns 15
+op u num_rows 16
+op u zero_knowledge 0
+op u num_queries 4
+op u log_inv_rate 1
+op u fold_arity_log 2
+op u early_stop_vars 1
+op u merkle_arity_log 2
+op u fixed_tree 1
+op u outer_queries 4
+op u main_row_bytes 284
+op l public_input 0
+op m chiplet_name
+op u chiplet_num_rows 16
+op u chiplet_num_cols 10
+op u chiplet_row_bytes 104
+op u chiplet_bnd_col 9
+op u chiplet_bnd_row 0
+op u chiplet_bnd_kind 1
+op f chiplet_bnd_const
+op m chiplet_name
+op u chiplet_num_rows 8
+op u chiplet_num_cols 9
+op u chiplet_row_bytes 164
+op m chiplet_name
+op u chiplet_num_rows 512
+op u chiplet_num_cols 1
+op u chiplet_row_bytes 4
+op m fixed_root
+op m trace_root
+op c bus_gamma
+op c bus_beta
+op u lookup_bus_count 1
+op m lookup_bus_id
+op u lookup_bus_n_max 16
+op m lookup_bus_id
+op c r_bus
+op c r_bus
+op c r_bus
+op c r_bus
+op m logup_h_root
+op u logup_claim_count 2
+op f logup_claim_sum
+op f logup_claim_sum
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l round_poly 5
+op c challenge_r
+op l round_poly 5
+op c challenge_r
+op l round_poly 5
+op c challenge_r
+op l round_poly 5
+op c challenge_r
+op f final_val
+op u logup_h_count 4
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op l claimed_val 19
+op u logup_claim_count 4
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op f final_val
+op u logup_h_count 8
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op l claimed_val 27
+op u logup_claim_count 0
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l skip_poly 48
+op c skip_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op f final_val
+op u logup_h_count 0
+op l claimed_val 1
+op u logup_claim_count 7
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op f logup_claim_sum
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op f final_val
+op u logup_h_count 14
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op f logup_h_eval
+op l claimed_val 45
+op m eval_batch_start
+op c eval_eta
+op c eval_rho
+op c eval_rho
+op c eval_rho
+op c eval_rho
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op f final_val
+op l eval_masters 10
+op l eval_masks 0
+op c fold_lambda
+op l fold_round 2
+op c fold_challenge
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op l fold_round 2
+op c fold_challenge
+op l fold_final_layer 2
+op i fold_query 4

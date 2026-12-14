@@ -42,7 +42,7 @@ fn row_digest(parts: &[&[u8]]) -> <DefaultHasher as Hasher>::Digest {
 A Merkle tree commits to leaf digests, and a path opens one leaf against the root:
 
 ```rust
-use hekate_crypto::merkle::{self, MerkleTree, Multiproof};
+use hekate_crypto::merkle::{self, MerkleArity, MerkleTree, Multiproof};
 use hekate_crypto::{DefaultHasher, Hasher};
 use hekate_math::Block128;
 
@@ -51,7 +51,7 @@ type Digest = <DefaultHasher as Hasher>::Digest;
 fn commit_and_open(rows: &[&[u8]], index: usize) -> merkle::Result<(Digest, Multiproof)> {
     // One leaf per row, the digest of its bytes
     let leaves: Vec<Digest> = rows.iter().map(|row| DefaultHasher::digest(row)).collect();
-    let tree = MerkleTree::<Block128>::new(&leaves);
+    let tree = MerkleTree::<Block128>::new(&leaves, MerkleArity::Two);
 
     // The root, and the opening of leaf index for one query draw
     Ok((tree.root(), tree.prove_batch(&[index], 1)?))
@@ -60,8 +60,15 @@ fn commit_and_open(rows: &[&[u8]], index: usize) -> merkle::Result<(Digest, Mult
 fn opens(root: &Digest, num_rows: usize, row: &[u8], index: usize, proof: &Multiproof) -> bool {
     let leaf = (index, DefaultHasher::digest(row));
 
-    // The same padded leaf count and draw count as the prover
-    MerkleTree::<Block128>::verify_batch(root, num_rows.next_power_of_two(), 1, &[leaf], proof)
+    // The same padded leaf count, draw count and arity as the prover
+    MerkleTree::<Block128>::verify_batch(
+        root,
+        num_rows.next_power_of_two(),
+        1,
+        &[leaf],
+        proof,
+        MerkleArity::Two,
+    )
 }
 ```
 

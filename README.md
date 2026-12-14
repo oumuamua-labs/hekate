@@ -12,9 +12,10 @@ the edge. You write your ZK program in Rust as tables and AIR constraints, and H
 commitment and zero knowledge. The default configuration gives 128 bits of security.
 
 The engine is built from binary tower field arithmetic machine-checked in Verus, BaseFold commitments, Sumcheck and
-logUp buses between tables and chiplets. It is not a VM, so you pay only for what you prove. Every challenge is drawn
-from GF(2^256), which lets the fold queries work at the Johnson radius for the default 128 bits; for a target the
-Johnson bound cannot reach, such as 220 bits, the engine switches to the unique decoding radius.
+logUp buses between tables and chiplets. It is not a VM, and you pay only for what you prove. Every challenge is drawn
+from GF(2^256). At the default 128 bits the fold counts its queries at the Johnson radius, and at a target the Johnson
+bound cannot reach, such as 220 bits, at the unique decoding radius. A Lean 4 model in [`formal/`](formal/README.md)
+states what an accepted proof certifies, and its main theorem is checked by machine.
 
 Learn more: [oumuamua.dev/hekate](https://oumuamua.dev/hekate)
 
@@ -49,10 +50,10 @@ Learn more: [oumuamua.dev/hekate](https://oumuamua.dev/hekate)
 
 This workspace has not been independently audited and may contain bugs and security flaws.
 
-The failures fixed in 0.31.0 to 0.38.0 are written up as postmortems:
+The failures fixed in 0.31.0 to 0.40.0 are written up as postmortems:
 [0.32](docs/postmortem-0.32.md), [0.33](docs/postmortem-0.33.md), [0.34](docs/postmortem-0.34.md),
-[0.35](docs/postmortem-0.35.md), [0.36](docs/postmortem-0.36.md), [0.37](docs/postmortem-0.37.md) and
-[0.38](docs/postmortem-0.38.md). Each states
+[0.35](docs/postmortem-0.35.md), [0.36](docs/postmortem-0.36.md), [0.37](docs/postmortem-0.37.md),
+[0.38](docs/postmortem-0.38.md) and [0.40](docs/postmortem-0.40.md). Each states
 what broke, how it was found, what fixed it and what the release still does not promise.
 [Soundness and Security](https://oumuamua.dev/hekate/docs/advanced/soundness-and-security) collects the
 guarantees a proof gives today and the checks that stay with you.

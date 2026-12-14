@@ -8,8 +8,9 @@
 //! the pinned program id, and the prover's `Config` and transcript label.
 //!
 //! [`HekateVerifier::verify_prepared`] and [`HekateVerifier::verify_batch`]
-//! serve many proofs of one [`prepared::PreparedProgram`]. Only `Ok(())`
-//! accepts a proof; a [`rejection::Rejection`] names the check that failed.
+//! serve many proofs of one [`prepared::PreparedProgram`]. Only `Ok`, with
+//! its [`Verified`], accepts a proof; a [`rejection::Rejection`] names the
+//! check that failed.
 //!
 //! - [Verifier Logic][verifier]: the checks in order and reading the result
 //! - [Zero Knowledge][zk]
@@ -35,7 +36,7 @@ pub use sumcheck::{verify, verify_skip};
 use crate::evaluator::{Claims, EvalOutcome, EvalVerifyContext, EvaluatorVerifier, TableClaims};
 use crate::outer::PadCursor;
 use crate::prepared::{PreparedProgram, VerifierScratch};
-use crate::rejection::{Rejection, Table, ZerocheckStage};
+use crate::rejection::{OuterStage, Rejection, SumcheckRejection, Table, ZerocheckStage};
 
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -56,13 +57,15 @@ use hekate_program::digest::ProgramId;
 use hekate_program::expander::RingSwitchPlan;
 use hekate_program::fold_pool::FoldPool;
 use hekate_program::outer::{
-    EvalInputs, EvalRecord, OuterStatement, TableInputs, TablePads, TableRecord, TableShape,
-    TableStatics, check_draws, eval_record, table_record,
+    EvalInputs, EvalRecord, LevelRecord, LevelSums, OuterStatement, PRODUCT_SUMCHECK_DEGREE,
+    ProductWeights, TableInputs, TablePads, TableRecord, TableShape, TableStatics, check_draws,
+    eval_record, table_record,
 };
 use hekate_program::permutation::{
-    self, BusFraction, PermutationCheckSpec, RankClock, RankTable, TableHeight, bus_alpha_weights,
-    bus_columns, plane_basis, rank_clocks,
+    self, AlphaSchedule, BusFraction, PermutationCheckSpec, RankClock, TableClocks, bus_columns,
+    bus_groups, plane_basis, rank_clocks,
 };
+use hekate_program::predicate::{LevelEntry, level_rounds};
 use hekate_program::{
     Air, FixedColumn, Program, ProgramInstance, ShapeEvaluator, validate_fixed_columns,
 };
@@ -92,6 +95,7 @@ struct ZerocheckOutcome<F: HardwareField> {
 struct ChipletTable<'a, F: TowerField> {
     def: &'a ChipletDef<F>,
     shape: TableShape,
+    levels: &'a [Vec<LevelEntry>],
     plan: &'a RingSwitchPlan,
 }
 
@@ -104,6 +108,7 @@ struct TableView<'a, 's, F: TowerField> {
     plan: &'a RingSwitchPlan,
     statics: TableStatics<'s, F>,
     shape: &'a TableShape,
+    levels: &'a [Vec<LevelEntry>],
     clocks: &'a [Option<RankClock>],
 }
 
@@ -120,7 +125,6 @@ struct CheckedTable<'a, 's, F: TowerField + HardwareField> {
     logup_aux: &'a LogUpAux<F>,
     claims: Claims<'a, F>,
     zerocheck: ZerocheckOutcome<F>,
-    claims_first: Option<u32>,
 }
 
 /// Phase-3 LogUp challenges that
@@ -130,6 +134,20 @@ struct LogUpContext<'a, F> {
     gamma: F,
     beta: F,
     lookup_bus_points: &'a BTreeMap<String, Vec<F>>,
+}
+
+/// Accepted verification of one proof.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Verified {
+    fold_queries: Vec<usize>,
+}
+
+impl Verified {
+    /// Returns the fold's queries in draw order, which
+    /// `FoldLayout::opened_positions` maps to each tree's leaves.
+    pub fn fold_queries(&self) -> &[usize] {
+        &self.fold_queries
+    }
 }
 
 /// The main Hekate Verifier for AIR circuits.
@@ -142,6 +160,8 @@ where
     F: HardwareField + PackableField + TraceCompatibleField + BinaryFieldExtras + From<u128>,
 {
     /// Verifies an `InnerProof` produced by `HekateProver::prove`.
+    /// Refuses `fixed_tree` configs, whose proofs verify through
+    /// [`Self::verify_prepared`] with [`PreparedProgram::keyed`].
     ///
     /// Replays the prover's phase ordering:
     /// 1. Bind public inputs and config into the transcript.
@@ -159,7 +179,7 @@ where
         proof: &InnerProof<F>,
         transcript: &mut Transcript<H>,
         config: &Config,
-    ) -> Result<(), Rejection> {
+    ) -> Result<Verified, Rejection> {
         let prepared = trace_span!("prepare")
             .in_scope(|| PreparedProgram::new(program, config))
             .map_err(Rejection::Program)?;
@@ -182,7 +202,7 @@ where
         prepared: &PreparedProgram<F>,
         label: &'static [u8],
         proofs: &[(&ProgramInstance<F>, &InnerProof<F>)],
-    ) -> Vec<Result<(), Rejection>> {
+    ) -> Vec<Result<Verified, Rejection>> {
         let verify =
             |scratch: &mut VerifierScratch<F>,
              &(instance, proof): &(&ProgramInstance<F>, &InnerProof<F>)| {
@@ -217,9 +237,9 @@ where
         results
     }
 
-    /// [`Self::verify`] against a program prepared once, under
-    /// the `Config` it was built with; `program_id` is checked
-    /// against the id computed when `prepared` was built.
+    /// Verifies `proof` of `instance` against `prepared`, refusing
+    /// `program_id` unless `prepared` computed it and, under
+    /// `fixed_tree`, heights no key of `prepared` names.
     #[instrument(skip_all, level = "trace", name = "verify_prepared")]
     pub fn verify_prepared(
         program_id: &ProgramId,
@@ -228,7 +248,7 @@ where
         proof: &InnerProof<F>,
         transcript: &mut Transcript<H>,
         scratch: &mut VerifierScratch<F>,
-    ) -> Result<(), Rejection> {
+    ) -> Result<Verified, Rejection> {
         let config = &prepared.config;
         let actual = prepared.program_id;
 
@@ -305,9 +325,10 @@ where
         let prepared_chiplets = chiplet_defs
             .iter()
             .zip(&prepared.chiplet_plans)
-            .zip(&prepared.chiplet_shapes);
+            .zip(&prepared.chiplet_shapes)
+            .zip(&prepared.chiplet_levels);
 
-        for ((def, plan), shape) in prepared_chiplets {
+        for (((def, plan), shape), levels) in prepared_chiplets {
             let c_num_rows = proof.chiplet_rows[chiplet_tables.len()];
 
             if c_num_rows == 0 || !c_num_rows.is_power_of_two() {
@@ -338,6 +359,7 @@ where
                     num_vars: c_num_vars,
                     ..*shape
                 },
+                levels,
                 plan,
             });
         }
@@ -350,6 +372,8 @@ where
             .chain([(main_plan, num_vars)])
             .collect();
 
+        let fixed_root = prepared.fixed_root::<H>(heights.iter().map(|&(_, num_vars)| num_vars))?;
+
         let pool = trace_span!("fold_pool").in_scope(|| FoldPool::new(&heights, config))?;
 
         for (table, pooled) in chiplet_tables.iter_mut().zip(pool.tables()) {
@@ -359,21 +383,8 @@ where
         let main_layout = &pool.tables()[chiplet_tables.len()];
         let main_shape = prepared.main_shape.at(main_layout);
 
-        let mut rank_tables = Vec::with_capacity(1 + chiplet_tables.len());
-
-        rank_tables.push(RankTable {
-            specs: main_perm,
-            fixed: main_fixed,
-            height: TableHeight::Main(num_vars),
-        });
-
-        for table in &chiplet_tables {
-            rank_tables.push(RankTable {
-                specs: &table.def.permutation_checks,
-                fixed: table.def.pins(),
-                height: TableHeight::Chiplet(Some(table.shape.num_vars)),
-            });
-        }
+        let rank_tables =
+            prepared.rank_tables(num_vars, chiplet_tables.iter().map(|t| t.shape.num_vars));
 
         let clocks = trace_span!("rank_clocks").in_scope(|| rank_clocks(&rank_tables))?;
 
@@ -383,6 +394,7 @@ where
             plan: main_plan,
             statics: main_statics,
             shape: &main_shape,
+            levels: &prepared.main_levels,
             clocks: &clocks[0],
         };
 
@@ -410,6 +422,10 @@ where
         // PHASE 2: CHIPLET HEADERS, THEN THE POOL ROOT
         // =========================================================
         Self::absorb_chiplet_headers(&chiplet_tables, transcript);
+
+        if let Some(root) = &fixed_root {
+            transcript.append_message(b"fixed_root", root.as_ref());
+        }
 
         transcript.append_message(b"trace_root", &proof.trace_root);
 
@@ -522,6 +538,19 @@ where
             pad_cursor.as_mut(),
         )?);
 
+        // Before `eval_eta`: the claims root fixes
+        // the evals the eval batch binds to the trace.
+        let claims_root = match &proof.outer {
+            Some(outer) => {
+                let claims_root = root::<H>(&outer.claims_root)?;
+
+                transcript.append_message(b"claims_root", &outer.claims_root);
+
+                Some(claims_root)
+            }
+            None => None,
+        };
+
         // =========================================================
         // PHASE 6: POOL EVAL AT EVERY TABLE'S r_final
         // =========================================================
@@ -542,6 +571,7 @@ where
         let outcome = EvaluatorVerifier::<F, H>::verify(
             &trace_root,
             h_root.as_ref(),
+            fixed_root.as_ref(),
             &proof.eval_proof,
             transcript,
             ctx,
@@ -552,16 +582,22 @@ where
         // =========================================================
         if let Some(mut cursor) = pad_cursor {
             let shapes: Vec<TableShape> = checked.iter().map(|t| *t.view.shape).collect();
+            let groups = bus_groups(checked.iter().map(|t| t.view.statics.specs));
             let statement = trace_span!("outer_statement")
-                .in_scope(|| OuterStatement::new::<F>(&shapes, pool.layout().num_vars()));
+                .in_scope(|| OuterStatement::new::<F>(&shapes, groups, pool.layout().num_vars()));
             let first_wire = shapes.iter().map(TableShape::mul_wires).sum::<usize>() as u32;
 
-            let eval = Self::pool_eval_record(&pool, &checked, &outcome, first_wire, &mut cursor)?;
-            let records = Self::table_records(&pool, &checked, &logup, config)?;
+            let eval =
+                Self::pool_eval_record(&pool, &statement, &outcome, first_wire, &mut cursor)?;
 
-            return outer::verify_outer(
+            let mut records = Self::table_records(&pool, &checked, &logup, config)?;
+
+            Self::verify_products(&mut records, &checked, proof, transcript, &mut cursor)?;
+
+            outer::verify_outer(
                 proof,
                 pad_root.as_ref(),
+                claims_root.as_ref(),
                 transcript,
                 config,
                 statement,
@@ -569,7 +605,11 @@ where
                 &eval,
                 cursor,
                 scratch,
-            );
+            )?;
+
+            return Ok(Verified {
+                fold_queries: outcome.fold_queries,
+            });
         }
 
         let _bus_sum = trace_span!("bus_sum").entered();
@@ -587,7 +627,9 @@ where
 
         logup::check_bus_sum_matching(&columns)?;
 
-        Ok(())
+        Ok(Verified {
+            fold_queries: outcome.fold_queries,
+        })
     }
 
     /// PHASE 2:
@@ -655,6 +697,7 @@ where
                 plan: table.plan,
                 statics: def.statics(),
                 shape: &table.shape,
+                levels: table.levels,
                 clocks: &chiplet_clocks[c_idx],
             };
 
@@ -691,19 +734,31 @@ where
         transcript: &mut Transcript<H>,
         config: &Config,
         logup: &LogUpContext<'_, F>,
-        mut cursor: Option<&mut PadCursor>,
+        cursor: Option<&mut PadCursor>,
     ) -> Result<CheckedTable<'a, 's, F>, Rejection> {
         let claims = Claims::new(&proof.point_evaluation.1);
         let half = plan.total_claims();
+        let masked = cursor.is_some();
 
-        if claims.flat().len() != half + plan.next_claims() {
+        let (sent, mismatch) = match masked {
+            true => (
+                0,
+                "zero-knowledge proof carries evals outside the claims oracle",
+            ),
+            false => (
+                half + plan.next_claims(),
+                "combined trace values length mismatch with physical trace",
+            ),
+        };
+
+        if claims.flat().len() != sent {
             return Err(Rejection::Malformed(errors::Error::Protocol {
                 protocol: "verifier",
-                message: "combined trace values length mismatch with physical trace",
+                message: mismatch,
             }));
         }
 
-        let (values, values_next) = claims.flat().split_at(half);
+        let (values, values_next) = claims.flat().split_at(half.min(sent));
 
         let zerocheck = Self::verify_zerocheck(
             &view,
@@ -713,7 +768,7 @@ where
             values,
             (values_next, plan.next_slots()),
             logup,
-            cursor.as_deref_mut(),
+            cursor,
         )?;
 
         if canonical_slice_to_flat(&proof.point_evaluation.0) != zerocheck.r_final {
@@ -723,40 +778,29 @@ where
             }));
         }
 
-        let claims_first = cursor.map(|c| c.take(claims.flat().len()));
-
-        transcript.append_field_list(b"claimed_val", claims.canonical());
+        if !masked {
+            transcript.append_field_list(b"claimed_val", claims.canonical());
+        }
 
         Ok(CheckedTable {
             view,
             logup_aux: proof.logup_aux,
             claims,
             zerocheck,
-            claims_first,
         })
     }
 
-    /// The pool eval's outer record; its rounds take
-    /// the pads after every table's claim pads.
+    /// The pool eval's outer record; its rounds
+    /// take the pads after every table's own.
     #[instrument(skip_all, level = "trace", name = "pool_eval_record")]
     fn pool_eval_record(
         pool: &FoldPool,
-        checked: &[CheckedTable<'_, '_, F>],
+        statement: &OuterStatement,
         outcome: &EvalOutcome<F>,
         first_wire: u32,
         cursor: &mut PadCursor,
     ) -> errors::Result<EvalRecord<F>> {
         let round_first = cursor.take(2 * pool.layout().num_vars());
-
-        let mut claim_pads = Vec::new();
-        for table in checked {
-            let first = table.claims_first.ok_or(errors::Error::Protocol {
-                protocol: "verifier",
-                message: "masked claims carry no pads",
-            })?;
-
-            claim_pads.extend((0..table.claims.flat().len() as u32).map(|c| first + c));
-        }
 
         eval_record(&EvalInputs {
             pool,
@@ -766,7 +810,7 @@ where
             challenges: &outcome.challenges,
             claim_masked: outcome.claim_masked,
             fin: outcome.fin,
-            claim_pads: &claim_pads,
+            claims: statement.claims,
             round_first,
             first_wire,
         })
@@ -782,16 +826,22 @@ where
     ) -> errors::Result<Vec<TableRecord<'s, F>>> {
         let unpadded = || errors::Error::Protocol {
             protocol: "verifier",
-            message: "masked claims carry no pads",
+            message: "masked zerocheck carries no pads",
         };
+
+        let mut claims_next = 0u32;
 
         checked
             .iter()
             .zip(pool.tables())
             .map(|(table, pooled)| {
                 let masked = table.zerocheck.masked.as_ref().ok_or_else(unpadded)?;
-                let claims_first = table.claims_first.ok_or_else(unpadded)?;
                 let view = &table.view;
+                let plan = &pooled.plan;
+
+                let claims_first = claims_next;
+
+                claims_next += (plan.total_claims() + plan.next_claims()) as u32;
 
                 let _record = trace_span!("table_record", table = ?view.table).entered();
 
@@ -810,18 +860,96 @@ where
                     claimed_sums_masked: &table.logup_aux.claimed_sums,
                     h_evals_masked: &table.logup_aux.h_evals,
                     val_final_masked: masked.val_final,
-                    claims_masked: table.claims.flat().to_vec(),
-                    bindings: pooled.plan.binding_claims(),
-                    next_slots: pooled.plan.next_slots().to_vec(),
+                    bindings: plan.binding_claims(),
+                    next_slots: plan.next_slots().to_vec(),
                     pads: TablePads {
                         claimed_sums: masked.claimed_sums_first,
                         zerocheck: masked.zerocheck_first,
                         h_evals: masked.h_evals_first,
-                        claims: claims_first,
                     },
+                    claims_first,
                 })
             })
             .collect()
+    }
+
+    /// Replays every table's product reduction on padded
+    /// values, level by level from the roots down, and
+    /// leaves each level's challenges in the table's record.
+    #[instrument(skip_all, level = "trace", name = "verify_products")]
+    fn verify_products<'a>(
+        records: &mut [TableRecord<'a, F>],
+        checked: &[CheckedTable<'a, '_, F>],
+        proof: &InnerProof<F>,
+        transcript: &mut Transcript<H>,
+        cursor: &mut PadCursor,
+    ) -> Result<(), Rejection> {
+        let shape = || Rejection::Outer(OuterStage::Products);
+
+        let outer = proof.outer.as_ref().ok_or_else(shape)?;
+        let mut sent = outer.products.iter();
+
+        for (record, table) in records.iter_mut().zip(checked) {
+            let levels = table.view.levels;
+
+            if levels.is_empty() {
+                continue;
+            }
+
+            let mut claim = ProductWeights::new(record)?.claim()?;
+            for (l, entries) in levels.iter().enumerate() {
+                let level = sent.next().ok_or_else(shape)?;
+
+                let sums = match (l, level.sums.as_slice()) {
+                    (0, []) => None,
+                    (1.., &[lhs, rhs]) => {
+                        let pad = cursor.take(2);
+
+                        transcript.append_field_list(b"product_sums", &level.sums);
+
+                        let tau = transcript
+                            .challenge_field::<F>(b"product_tau")?
+                            .to_hardware();
+
+                        let masked = [lhs.to_hardware(), rhs.to_hardware()];
+
+                        claim = masked[0] + tau * masked[1];
+
+                        Some(LevelSums { pad, masked, tau })
+                    }
+                    _ => return Err(shape()),
+                };
+
+                if !level.sumcheck.skip.is_empty() {
+                    return Err(shape());
+                }
+
+                let rounds = level_rounds(entries.len());
+                let round_first = cursor.take(PRODUCT_SUMCHECK_DEGREE * rounds);
+
+                let (challenges, claim_masked) = verify(
+                    rounds,
+                    PRODUCT_SUMCHECK_DEGREE,
+                    claim,
+                    &level.sumcheck,
+                    transcript,
+                )
+                .map_err(SumcheckRejection::products)?;
+
+                record.products.push(LevelRecord {
+                    entries,
+                    challenges,
+                    round_first,
+                    claim_masked,
+                    sums,
+                });
+            }
+        }
+
+        match sent.next() {
+            None => Ok(()),
+            Some(_) => Err(shape()),
+        }
     }
 
     /// Absorbs every public parameter before the first challenge.
@@ -843,6 +971,8 @@ where
         transcript.append_u64(b"log_inv_rate", u64::from(config.code_rate.log_inv_rate()));
         transcript.append_u64(b"fold_arity_log", config.fold_arity_log as u64);
         transcript.append_u64(b"early_stop_vars", config.early_stop_vars as u64);
+        transcript.append_u64(b"merkle_arity_log", config.merkle_arity.log() as u64);
+        transcript.append_u64(b"fixed_tree", u64::from(config.fixed_tree));
         transcript.append_u64(b"outer_queries", config.outer_queries as u64);
         transcript.append_u64(b"main_row_bytes", main.plan.row_bytes() as u64);
         transcript.append_field_list(b"public_input", main.instance.public_inputs());
@@ -873,6 +1003,7 @@ where
         let TableView {
             table,
             instance,
+            plan,
             statics,
             shape,
             clocks,
@@ -936,21 +1067,18 @@ where
         let boundary_constraints = statics.boundary;
         let sumcheck_degree = shape.sumcheck_degree;
 
-        // LogUp α_pow offset must match the prover's
-        // continuation past AIR + boundary + blinding.
-        let logup_alpha_offset =
-            ast.roots.len() + boundary_constraints.len() + config.blind_units();
-
-        let mut alpha_logup_start = Flat::from_raw(F::ONE);
-        for _ in 0..logup_alpha_offset {
-            alpha_logup_start *= alpha;
-        }
+        let schedule = AlphaSchedule {
+            roots: ast.roots.len(),
+            boundary: boundary_constraints.len(),
+            blinds: config.blind_units(),
+            buses: shape.bus_columns,
+        };
 
         let mut initial_claim = Flat::from_raw(F::ZERO);
         for (claim, w) in logup_aux
             .claimed_sums
             .iter()
-            .zip(bus_alpha_weights(alpha_logup_start, alpha))
+            .zip(schedule.bus_weights(alpha))
         {
             initial_claim += w.bus_sum * claim.to_hardware();
         }
@@ -1078,6 +1206,12 @@ where
                 }));
             }
 
+            // The keyed root binds the overlay pin that built a
+            // fixed column; other pins on that column are checked
+            if shape.is_overlay() && plan.fixed_claim(*col_idx) {
+                continue;
+            }
+
             let expected = shapes.evaluate(shape);
 
             if current_row[*col_idx] != expected {
@@ -1099,22 +1233,21 @@ where
         }
 
         let mut expected_val = Flat::from_raw(F::ZERO);
-        let mut alpha_pow = Flat::from_raw(F::ONE);
+        let mut powers = schedule.powers(alpha);
         let mut main_constraints_sum = Flat::from_raw(F::ZERO);
 
         // B. Main Constraints
         let constraint_evals = ast.evaluate(&current_row_subst, &next_row);
 
-        for eval in constraint_evals {
-            main_constraints_sum += eval * alpha_pow;
-            alpha_pow *= alpha;
+        for (eval, power) in constraint_evals.into_iter().zip(powers.by_ref()) {
+            main_constraints_sum += eval * power;
         }
 
         // Factor out eq_zc_eval
         expected_val += main_constraints_sum * eq_zc_eval;
 
         // C. Boundary Constraints
-        for bc in boundary_constraints {
+        for (bc, power) in boundary_constraints.iter().zip(powers.by_ref()) {
             if bc.col_idx >= current_row.len() {
                 return Err(Rejection::Program(errors::Error::Protocol {
                     protocol: "verifier",
@@ -1133,12 +1266,11 @@ where
             let trace_val = current_row[bc.col_idx];
             let eq_eval = point.weight(bc.row_idx);
 
-            expected_val += (trace_val - pub_val) * eq_eval * alpha_pow;
-            alpha_pow *= alpha;
+            expected_val += (trace_val - pub_val) * eq_eval * power;
         }
 
         // D. Blinding Polynomial (Telescopic Sum)
-        for k in 0..config.blind_units() {
+        for (k, power) in (0..config.blind_units()).zip(powers.by_ref()) {
             // Extract blinding values directly
             // from the verified proof.
             let b_k = trace_values[trace_width + k];
@@ -1149,8 +1281,7 @@ where
                 }))?;
 
             // b_k * alpha - b_k_next * alpha = (b_k - b_k_next) * alpha
-            expected_val += (b_k - b_k_next) * alpha_pow;
-            alpha_pow *= alpha;
+            expected_val += (b_k - b_k_next) * power;
         }
 
         // E. LogUp consistency + bus-sum at r_final
@@ -1158,7 +1289,7 @@ where
             let challenges = [gamma.to_hardware(), beta.to_hardware()];
             let planes = plane_basis::<F>()?;
 
-            let mut weights = bus_alpha_weights(alpha_pow, alpha);
+            let mut weights = schedule.bus_weights(alpha);
             for (c, column) in bus_columns(bus_specs, sumcheck_degree).iter().enumerate() {
                 let fraction = |idx: usize| {
                     BusFraction::new(
@@ -1167,7 +1298,10 @@ where
                         trace_width,
                         challenges,
                         &point,
-                        clocks,
+                        TableClocks {
+                            clocks,
+                            first_claim: plan.first_clock_claim(),
+                        },
                     )
                 };
 
@@ -1186,7 +1320,8 @@ where
                     .group(bus_specs)
                     .row_weight(lookup_bus_points, &point)?;
 
-                let terms = logup::ColumnTerms::at(&first, second.as_ref(), g, weight, current_row);
+                let terms =
+                    logup::ColumnTerms::at(&first, second.as_ref(), g, weight, trace_values);
 
                 let w = weights.next().ok_or(errors::Error::Protocol {
                     protocol: "LogUp",

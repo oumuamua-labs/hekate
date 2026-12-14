@@ -192,16 +192,15 @@ fn rom_cpu_linking() {
     let mut verifier_transcript = Transcript::<H>::new(b"ROM_E2E");
     let pinned_id = program_id(&air).unwrap();
 
-    let result = HekateVerifier::<F, H>::verify(
+    HekateVerifier::<F, H>::verify(
         &pinned_id,
         &air,
         &instance,
         &proof,
         &mut verifier_transcript,
         &config,
-    );
-
-    assert_eq!(result, Ok(()));
+    )
+    .unwrap();
 
     // 4. Bus Consistency
     // Both spec endpoints sit on the main trace
@@ -250,10 +249,8 @@ fn rom_gpa_large_trace() {
     let mut vt = Transcript::<H>::new(b"ROM_Large");
     let pinned_id = program_id(&air).unwrap();
 
-    let outcome =
-        HekateVerifier::<F, H>::verify(&pinned_id, &air, &instance, &proof, &mut vt, &config);
-
-    assert_eq!(outcome, Ok(()), "Large trace verification failed");
+    HekateVerifier::<F, H>::verify(&pinned_id, &air, &instance, &proof, &mut vt, &config)
+        .expect("Large trace verification failed");
 }
 
 /// Test: ROM Padding Transparency via HekateProver.

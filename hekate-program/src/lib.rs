@@ -44,6 +44,7 @@ pub mod circuit;
 pub mod constraint;
 pub mod digest;
 pub mod expander;
+pub mod fixed_tree;
 pub mod fold_pool;
 pub mod linearized;
 pub mod outer;
@@ -55,40 +56,37 @@ pub mod schema;
 // Core Algebraic Intermediate Representation
 // =================================================================
 
-/// Defines the algebraic structure, trace
-/// layout, and constraints of an AIR table.
-///
-/// Implemented by both standalone
-/// programs and independent chiplets.
+/// An AIR table, with the layout, constraints, boundaries,
+/// fixed columns and buses its program or chiplet declares.
 pub trait Air<F: TowerField>: Sized + Clone + Sync {
+    /// Names the table in the program id and for
+    /// a chiplet in the transcript's chiplet header.
     fn name(&self) -> String {
         "HekateAir".to_string()
     }
 
+    /// Counts the virtual columns, and a snapshot refuses an
+    /// override that disagrees with `virtual_column_layout`.
     fn num_columns(&self) -> usize {
         self.virtual_column_layout().len()
     }
 
-    /// Flat expansion of `constraint_ast()`.
+    /// Expands `constraint_ast()` into flat constraints.
     fn constraints(&self) -> Vec<Constraint<F>> {
         self.constraint_ast().to_constraints()
     }
 
-    /// Returns the list of boundary constraints. Each
-    /// constraint ties a specific trace cell to a public
-    /// input value. By default, returns an empty list.
+    /// Lists the cells pinned to a public input or a constant.
     fn boundary_constraints(&self) -> Vec<BoundaryConstraint<F>> {
         Vec::new()
     }
 
-    /// Returns the physical layout of the columns in the trace.
-    ///
-    /// [`ColumnType`] states what the commitment binds.
+    /// Lists the committed columns' types, the fields
+    /// the commitment binds each column's cells to.
     fn column_layout(&self) -> &[ColumnType];
 
-    /// Returns the virtual layout of the columns
-    /// (after unpacking). Defaults to the expander's
-    /// layout if present, else the physical layout.
+    /// Lists the virtual columns' types, the expander's layout
+    /// or else the physical one, and a snapshot refuses others.
     fn virtual_column_layout(&self) -> &[ColumnType] {
         match self.virtual_expander() {
             Some(e) => e.virtual_layout(),
@@ -96,42 +94,25 @@ pub trait Air<F: TowerField>: Sized + Clone + Sync {
         }
     }
 
-    /// Returns the permutation check
-    /// specifications for this AIR table.
-    ///
-    /// Each tuple contains:
-    /// - `String`:
-    ///   Unique bus identifier (e.g., `RomChiplet::BUS_ID`)
-    /// - `PermutationCheckSpec`:
-    ///   The GPA specification (sources, selector)
-    ///
-    /// Default:
-    /// No permutation checks.
+    /// Lists the table's bus endpoints, each with its bus id.
     fn permutation_checks(&self) -> Vec<(String, PermutationCheckSpec)> {
         Vec::new()
     }
 
-    /// Columns pinned to a fixed shape, bound by MLE
-    /// equality at `r_final`. Each shape must be a pure
-    /// function of the row index, not the witness.
+    /// Lists the columns pinned to a `FixedShape`, whose
+    /// values the verifier computes from the row index alone.
     fn fixed_columns(&self) -> Vec<FixedColumn<F>> {
         Vec::new()
     }
 
-    /// Returns the `VirtualExpander` for chiplets
-    /// with physical to virtual column expansion.
-    /// Non-reuse entries must tile `column_layout()`
-    /// exactly; an uncovered column is bound by nothing.
+    /// Gives the expander from physical to virtual columns, if any, whose
+    /// fresh entries tile `column_layout()`, as nothing binds a column outside.
     fn virtual_expander(&self) -> Option<&VirtualExpander> {
         None
     }
 
-    /// Parses a raw physical row (bytes) into the full
-    /// Virtual Row (fields). Used by the Verifier to
-    /// reconstruct the virtual trace from committed data.
-    ///
-    /// Delegates to `virtual_expander().parse_row()` when present.
-    /// Falls back to 1:1 parsing from `column_layout()`.
+    /// Parses a physical row's bytes into its virtual row through
+    /// the expander, if any, as preflight reads a trace.
     fn parse_virtual_row(&self, bytes: &[u8], res: &mut Vec<Flat<F>>)
     where
         F: TraceCompatibleField,
@@ -154,15 +135,16 @@ pub trait Air<F: TowerField>: Sized + Clone + Sync {
         }
     }
 
-    /// Returns the constraint system as an AST-DAG.
+    /// Builds the table's constraints as one shared DAG.
     fn constraint_ast(&self) -> ConstraintAst<F>;
 
-    /// Chiplet defs used only for kernel dispatch.
+    /// Lists the chiplets inlined into this table, read only
+    /// by the program id and the prover's kernel dispatch.
     fn inline_chiplets(&self) -> errors::Result<Vec<chiplet::ChipletDef<F>>> {
         Ok(Vec::new())
     }
 
-    /// Each hint's `chiplet_idx` indexes into `inline_chiplets()`.
+    /// Locates each inlined chiplet's sub-AST in `constraint_ast()`.
     fn inline_chiplet_kernels(&self) -> Vec<InlineKernelHint> {
         Vec::new()
     }
@@ -172,41 +154,32 @@ pub trait Air<F: TowerField>: Sized + Clone + Sync {
 // Composition over Air
 // =================================================================
 
-/// Extends `Air<F>` with multi-table composition:
-/// independent chiplets, GKR gadgets, and public inputs.
-///
-/// The top-level prover and verifier require `Program<F>`.
-/// Internal sub-protocols (ZeroCheck, chiplet verification)
-/// operate on `Air<F>` alone.
+/// A program, the main table's `Air` with its chiplets and its
+/// public input count, as the prover and the verifier take it.
 pub trait Program<F: TowerField>: Air<F> {
-    /// Number of public inputs for this program.
+    /// Counts the public inputs an instance must carry.
     fn num_public_inputs(&self) -> usize {
         0
     }
 
-    /// Returns independent AIR chiplet definitions.
-    /// Each chiplet gets its own trace, commitment,
-    /// ZeroCheck, and evaluation argument.
-    /// Connected to the main trace via GPA bus.
+    /// Lists the chiplets, each a table with its own trace and ZeroCheck,
+    /// in the order `ProgramWitness::with_chiplets` takes their traces.
     fn chiplet_defs(&self) -> errors::Result<Vec<chiplet::ChipletDef<F>>> {
         Ok(Vec::new())
     }
 }
 
-/// Represents a reference to a trace cell within
-/// the program's execution trace. Points to a specific
-/// column and relative row offset (current or next).
+/// A cell a constraint reads, a column on the current row or the next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ProgramCell {
     pub col_idx: usize,
 
-    /// false = current row (i),
-    /// true = next row (i+1)
+    /// Whether the cell lies on the next row.
     pub next_row: bool,
 }
 
 impl ProgramCell {
-    /// Reference to a cell in the current row.
+    /// Points at column `col_idx` on the current row.
     pub fn current(col_idx: usize) -> Self {
         Self {
             col_idx,
@@ -214,7 +187,7 @@ impl ProgramCell {
         }
     }
 
-    /// Reference to a cell in the next row.
+    /// Points at column `col_idx` on the next row.
     pub fn next(col_idx: usize) -> Self {
         Self {
             col_idx,
@@ -227,8 +200,7 @@ impl ProgramCell {
 // INSTANCE & WITNESS
 // =================================================================
 
-/// Public Instance (Common inputs)
-/// of the program execution.
+/// What a run makes public, the main table's height and its public inputs.
 #[derive(Clone, Debug)]
 pub struct ProgramInstance<F: TowerField> {
     num_rows: usize,
@@ -253,7 +225,7 @@ impl<F: TowerField> ProgramInstance<F> {
         self.num_rows
     }
 
-    /// Public inputs in canonical basis.
+    /// Lists the public inputs in the tower basis.
     #[inline(always)]
     pub fn public_inputs(&self) -> &[F] {
         &self.public_inputs
@@ -265,9 +237,7 @@ impl<F: TowerField> ProgramInstance<F> {
     }
 }
 
-/// Secret Witness (The Execution Trace) of the program.
-/// Holds the trace data. Generic over T to support both
-/// raw ColumnTrace and specialized wrappers.
+/// What a run keeps secret, the main table's trace and each chiplet's.
 pub struct ProgramWitness<F: TowerField, T: Trace = ColumnTrace> {
     pub trace: T,
     pub chiplet_traces: Vec<ColumnTrace>,
@@ -283,28 +253,24 @@ impl<F: TowerField, T: Trace> ProgramWitness<F, T> {
         }
     }
 
-    /// Attach independent chiplet traces.
-    /// Each entry corresponds by index to `chiplet_defs()`.
+    /// Attaches the chiplets' traces in `Program::chiplet_defs` order.
     pub fn with_chiplets(mut self, chiplet_traces: Vec<ColumnTrace>) -> Self {
         self.chiplet_traces = chiplet_traces;
         self
     }
 }
 
-/// Locates a chiplet's inlined sub-AST in
-/// the program's merged `constraint_ast()`
-/// so the prover can dispatch its kernel.
+/// Where an inlined chiplet's sub-AST sits in its host's merged
+/// `constraint_ast()`, for the prover's kernel dispatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InlineKernelHint {
     /// Index into `Air::inline_chiplets()`.
     pub chiplet_idx: usize,
 
-    /// Absolute index of the chiplet's
-    /// first root in the program's `roots`.
+    /// The chiplet's first root among the program's `roots`.
     pub root_offset: usize,
 
-    /// Absolute column index where
-    /// the chiplet's columns start.
+    /// The program column the chiplet's columns start at.
     pub column_offset: usize,
 }
 

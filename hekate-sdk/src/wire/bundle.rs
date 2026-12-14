@@ -25,7 +25,7 @@ use super::{Interner, verifier_opts, wire_err};
 use crate::generated::program as fb;
 use crate::wire::{ast, boundary, chiplet, config, expander, fixed_column, permutation, trace};
 
-const WIRE_FORMAT_VERSION: u32 = 9;
+const WIRE_FORMAT_VERSION: u32 = 10;
 
 pub struct DeserializedBundle<F: TowerField> {
     pub name: String,
@@ -190,7 +190,7 @@ pub fn deserialize_bundle<F: TowerField>(bytes: &[u8]) -> Result<DeserializedBun
         .virtual_column_layout()
         .map(|v| trace::deserialize_column_layout(v))
         .transpose()?
-        .unwrap_or_else(|| column_layout.clone());
+        .ok_or(wire_err("missing virtual_column_layout"))?;
 
     let constraint_ast = bundle
         .constraint_ast()

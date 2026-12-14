@@ -456,6 +456,7 @@ fn verdicts<P: Program<F> + Sync>(
             &mut transcript,
             &config,
         )
+        .map(|_| ())
     })
 }
 
@@ -586,6 +587,7 @@ fn verify_twin(defect: Defect) -> [Result<(), Rejection>; 2] {
             &mut transcript,
             &config,
         )
+        .map(|_| ())
     })
 }
 

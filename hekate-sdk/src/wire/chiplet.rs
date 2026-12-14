@@ -145,7 +145,7 @@ pub fn deserialize_chiplet<F: TowerField>(
         .virtual_column_layout()
         .map(|v| trace::deserialize_column_layout(v))
         .transpose()?
-        .unwrap_or_default();
+        .ok_or(wire_err("missing chiplet virtual_column_layout"))?;
 
     let constraint_ast = fb_cd
         .constraint_ast()
@@ -195,7 +195,7 @@ pub fn deserialize_chiplet<F: TowerField>(
         num_columns,
         constraint_ast,
         column_layout,
-        virtual_column_layout,
+        &virtual_column_layout,
         boundary_constraints,
         fixed_columns,
         virtual_expander,

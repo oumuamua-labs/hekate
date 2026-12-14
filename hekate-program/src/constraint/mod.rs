@@ -2,7 +2,42 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! SYMBOLIC CONSTRAINTS DEFINITION
+//! A table's constraints, as flat sums of terms and as the DAG
+//! the builder writes, and the pins of its boundary cells.
+//!
+//! # Examples
+//!
+//! ```
+//! # use hekate_math::Block256 as F;
+//! # use hekate_program::circuit::{Circuit, Col};
+//! # use hekate_program::define_columns;
+//! define_columns! {
+//!     Checksum {
+//!         WORD: B32,
+//!         ACC: B32,
+//!         ACTIVE: Bit,
+//!     }
+//! }
+//!
+//! # fn main() -> hekate_core::errors::Result<()> {
+//! let mut cx = Circuit::<F>::new("XorChecksum", 8)?;
+//!
+//! let cols = cx.schema(&Checksum::build_layout());
+//! let word = cols.at(Checksum::WORD);
+//! let acc = cols.at(Checksum::ACC);
+//! let active = cols.at(Checksum::ACTIVE);
+//!
+//! let cs = cx.cs();
+//!
+//! // Cell readers on this row and on the next one
+//! let col = |c: Col| cs.col(c.index());
+//! let next = |c: Col| cs.next(c.index());
+//!
+//! // On active rows the next ACC is ACC + WORD, and + is XOR in a binary field
+//! cs.constrain_named("xor_step", col(active) * (next(acc) + col(acc) + col(word)));
+//! # Ok(())
+//! # }
+//! ```
 
 use crate::ProgramCell;
 use alloc::vec;
@@ -13,9 +48,7 @@ use hekate_math::{Flat, HardwareField, TowerField};
 
 pub mod builder;
 
-/// Represents a single term in a polynomial constraint.
-/// Form: `coeff * product(cells)`
-/// Example: `5 * x_curr * y_next`
+/// One term of a flat constraint, `coeff` times a product of cells.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConstraintTerm<F> {
     pub coeff: F,
@@ -31,8 +64,7 @@ impl<F: TowerField> ConstraintTerm<F> {
     }
 }
 
-/// Represents a full constraint equation:
-/// sum(terms) == 0.
+/// A flat constraint, whose terms sum to zero on every row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Constraint<F> {
     pub terms: Vec<ConstraintTerm<F>>,
@@ -44,21 +76,18 @@ impl<F: TowerField> Constraint<F> {
     }
 }
 
-/// Source of the value a boundary constraint
-/// pins `Trace(row_idx, col_idx)` to.
+/// Source of the value a boundary constraint pins `Trace(row_idx, col_idx)` to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BoundaryTarget<F> {
-    /// `instance.public_inputs[idx]`. Main table only;
-    /// `ChipletDef::from_air` rejects this variant on chiplets.
+    /// `instance.public_inputs[idx]`, for the main table alone. A chiplet's
+    /// instance holds no public input, and `ChipletDef::from_air` refuses it.
     PublicInput(usize),
 
-    /// Literal field value. Required for
-    /// chiplets, optional for main programs.
+    /// A field constant, the only target a chiplet may pin to.
     Constant(F),
 }
 
-/// Pins a single trace cell to a
-/// target value at a specific row.
+/// A pin of the cell at `col_idx` and `row_idx` to its `target`.
 #[derive(Clone, Debug)]
 pub struct BoundaryConstraint<F> {
     pub col_idx: usize,
@@ -85,10 +114,8 @@ impl<F> BoundaryConstraint<F> {
 }
 
 impl<F: TowerField> BoundaryConstraint<F> {
-    /// Read the pin value out of `target`.
-    /// `Constant` returns the literal;
-    /// `PublicInput(idx)` reads
-    /// `instance.public_inputs[idx]`.
+    /// Reads the pinned value from the constant or from the
+    /// instance's public inputs, erring on an index past them.
     pub fn resolve_target(
         &self,
         instance: &crate::ProgramInstance<F>,
@@ -104,10 +131,8 @@ impl<F: TowerField> BoundaryConstraint<F> {
         }
     }
 
-    /// Constant values are load-bearing:
-    /// a malicious prover could swap them between
-    /// sessions while keeping the chiplet root valid
-    /// unless the transcript binds them.
+    /// Absorbs the pin, binding a constant a prover could
+    /// otherwise swap between sessions under one chiplet root.
     pub fn absorb_into<H: hekate_crypto::Hasher>(
         &self,
         transcript: &mut hekate_crypto::transcript::Transcript<H>,
@@ -132,53 +157,39 @@ impl<F: TowerField> BoundaryConstraint<F> {
 // CONSTRAINT IR
 // =================================================================
 
-/// Index into a `ConstraintArena`. Cheap to copy.
+/// A node's index in its `ConstraintArena`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ExprId(pub u32);
 
-/// A single node in the constraint AST-DAG.
-/// All variants are algebraic operations over GF(2^128).
+/// A node of the constraint DAG.
 #[derive(Clone, Debug)]
 pub enum ConstraintExpr<F> {
-    /// A trace cell reference (column + current/next row).
+    /// A trace cell, a column on the current row or the next.
     Cell(ProgramCell),
 
     /// A field constant.
     Const(F),
 
-    /// Addition of two sub-expressions.
-    /// In GF(2^N) this is XOR.
+    /// The sum of two nodes, XOR in characteristic two.
     Add(ExprId, ExprId),
 
-    /// Multiplication of two sub-expressions.
+    /// The product of two nodes.
     Mul(ExprId, ExprId),
 
-    /// Scalar multiplication:
-    /// coeff * expr.
-    ///
-    /// Avoids creating a Const node + Mul
-    /// pair for the common case.
+    /// A node times a constant, one node where `Const` and `Mul` take two.
     Scale(F, ExprId),
 
-    /// Sum of N sub-expressions.
-    /// Exists specifically for Theta-style linear
-    /// combinations to avoid deep Add chains.
-    /// Evaluates to sum of `children[i]`.
+    /// The sum of many nodes as one, where `Add` would
+    /// chain them, as Keccak's theta parities need.
     Sum(Vec<ExprId>),
 }
 
-/// Arena-allocated constraint DAG.
-/// Nodes reference each other by
-/// `ExprId` (index into `nodes`).
-///
-/// Cell nodes are automatically deduplicated:
-/// calling `cell()` twice with the same
-/// `ProgramCell` returns the same `ExprId`.
+/// The nodes of a constraint DAG, which refer to each
+/// other by `ExprId` and hold one node per distinct cell.
 pub struct ConstraintArena<F> {
     nodes: Vec<ConstraintExpr<F>>,
 
-    /// Dedup cache for Cell nodes.
-    /// Same ProgramCell -> same ExprId.
+    /// The node of each cell referenced, one per `ProgramCell`.
     cell_cache: HashMap<ProgramCell, ExprId>,
 }
 
@@ -196,8 +207,7 @@ impl<F: TowerField> ConstraintArena<F> {
         }
     }
 
-    /// Allocate a new expression node.
-    /// Returns its ID.
+    /// Stores `expr` as a new node and hands back its id.
     pub fn alloc(&mut self, expr: ConstraintExpr<F>) -> ExprId {
         let id = ExprId(self.nodes.len() as u32);
         self.nodes.push(expr);
@@ -205,12 +215,12 @@ impl<F: TowerField> ConstraintArena<F> {
         id
     }
 
-    /// Read a node by ID.
+    /// Looks up node `id`.
     pub fn get(&self, id: ExprId) -> &ConstraintExpr<F> {
         &self.nodes[id.0 as usize]
     }
 
-    /// Total number of nodes.
+    /// Counts the nodes.
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
@@ -219,10 +229,8 @@ impl<F: TowerField> ConstraintArena<F> {
         self.nodes.is_empty()
     }
 
-    /// Shift all Cell node col_idx by `offset`.
-    /// Used when embedding a chiplet's AST into
-    /// a combined program where column indices
-    /// are offset.
+    /// Shifts every cell's column by `offset`, as embedding
+    /// a chiplet's AST at that column of a host needs.
     pub fn shift_cells(&mut self, offset: usize) {
         for node in &mut self.nodes {
             if let ConstraintExpr::Cell(cell) = node {
@@ -237,9 +245,7 @@ impl<F: TowerField> ConstraintArena<F> {
         }
     }
 
-    /// Create or reuse a cell reference.
-    /// Automatically deduplicates:
-    /// same ProgramCell -> same ExprId.
+    /// Gives `cell`'s node, created on its first reference only.
     pub fn cell(&mut self, cell: ProgramCell) -> ExprId {
         if let Some(&id) = self.cell_cache.get(&cell) {
             return id;
@@ -251,7 +257,7 @@ impl<F: TowerField> ConstraintArena<F> {
         id
     }
 
-    /// Create a constant.
+    /// Stores the constant `val` as a node.
     pub fn constant(&mut self, val: F) -> ExprId {
         self.alloc(ConstraintExpr::Const(val))
     }
@@ -271,15 +277,13 @@ impl<F: TowerField> ConstraintArena<F> {
         self.alloc(ConstraintExpr::Scale(coeff, a))
     }
 
-    /// Sum of multiple expressions.
+    /// Sums `children` in one node.
     pub fn sum(&mut self, children: Vec<ExprId>) -> ExprId {
         self.alloc(ConstraintExpr::Sum(children))
     }
 }
 
-/// A full constraint system in AST form.
-/// `roots` are the top-level constraint expressions.
-/// Each root must evaluate to 0 for a valid trace.
+/// A table's constraints as one DAG, each root vanishing on a valid trace.
 pub struct ConstraintAst<F> {
     pub arena: ConstraintArena<F>,
     pub roots: Vec<ExprId>,
@@ -338,16 +342,15 @@ impl<F: TowerField> ConstraintAst<F> {
         Ok(())
     }
 
-    /// Maximum polynomial degree
-    /// across all constraint roots.
+    /// Computes the highest degree among the roots.
     pub fn max_degree(&self) -> usize {
         if self.arena.is_empty() {
             return 0;
         }
 
         let n = self.arena.len();
-        let mut deg: Vec<usize> = Vec::with_capacity(n);
 
+        let mut deg: Vec<usize> = Vec::with_capacity(n);
         for i in 0..n {
             let d = match self.arena.get(ExprId(i as u32)) {
                 ConstraintExpr::Cell(_) => 1,
@@ -372,8 +375,8 @@ impl<F: TowerField> ConstraintAst<F> {
             .unwrap_or(0)
     }
 
-    /// Hardware-basis `Const`/`Scale` coefficients
-    /// indexed by `ExprId`; other slots hold zero.
+    /// Lists each node's `Const` or `Scale` coefficient in the
+    /// hardware basis, by `ExprId`, and zero for the other nodes.
     pub fn precompute_hardware_consts(&self) -> Vec<Flat<F>>
     where
         F: HardwareField,
@@ -394,8 +397,7 @@ impl<F: TowerField> ConstraintAst<F> {
         consts
     }
 
-    /// Evaluate each constraint
-    /// root at a single point.
+    /// Evaluates each root on one pair of current and next rows.
     pub fn evaluate(&self, current_row: &[Flat<F>], next_row: &[Flat<F>]) -> Vec<Flat<F>>
     where
         F: HardwareField,
@@ -408,8 +410,8 @@ impl<F: TowerField> ConstraintAst<F> {
         self.roots.iter().map(|r| buf[r.0 as usize]).collect()
     }
 
-    /// `consts` must come from the same arena
-    /// `self.precompute_hardware_consts()`.
+    /// Evaluates every node into `buf` on one pair of rows, with
+    /// `consts` from this AST's `precompute_hardware_consts`.
     pub fn evaluate_into(
         &self,
         consts: &[Flat<F>],
@@ -448,7 +450,7 @@ impl<F: TowerField> ConstraintAst<F> {
         }
     }
 
-    /// Merge another constraint AST into this one.
+    /// Appends `other`'s nodes and roots after this AST's.
     pub fn merge(&mut self, other: ConstraintAst<F>) {
         let mut id_map: Vec<ExprId> = Vec::with_capacity(other.arena.len());
         for node in other.arena.nodes {
@@ -480,11 +482,9 @@ impl<F: TowerField> ConstraintAst<F> {
         }
     }
 
-    /// Convert AST to flat `Vec<Constraint<F>>`.
-    /// Expands the DAG into sum-of-products form.
+    /// Expands the DAG into flat sums of products, one per root.
     pub fn to_constraints(&self) -> Vec<Constraint<F>> {
-        /// A flat term:
-        /// coefficient × product of cells.
+        /// A coefficient times a product of cells.
         type FlatTerm<F> = (F, Vec<ProgramCell>);
 
         fn expand<F: TowerField>(
@@ -573,6 +573,7 @@ mod tests {
     use crate::constraint::builder::ConstraintSystem;
     use crate::outer::{TableShape, TableStatics};
     use crate::{Air, Program};
+    use hekate_core::config::Config;
     use hekate_core::trace::ColumnType;
     use hekate_math::{Block128, Flat};
 
@@ -1004,5 +1005,37 @@ mod tests {
                 other => panic!("{case}: {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn leveled_shape_counts_product_levels_under_zero_knowledge_only() {
+        let ast = TestFibProgram.constraint_ast();
+        let statics = TableStatics {
+            ast: &ast,
+            specs: &[],
+            fixed: &[],
+            boundary: &[],
+        };
+
+        let complete = TableShape::from_air(&TestFibProgram, &statics).unwrap();
+
+        let (masked, levels) =
+            TableShape::leveled(&TestFibProgram, &statics, &Config::prod()).unwrap();
+
+        assert!(!levels.is_empty());
+        assert_eq!(levels, statics.levels());
+        assert_eq!(masked, complete);
+
+        let (base, none) = TableShape::leveled(&TestFibProgram, &statics, &Config::dev()).unwrap();
+
+        assert!(none.is_empty());
+        assert_eq!(
+            base,
+            TableShape {
+                product_levels: 0,
+                product_rounds: 0,
+                ..complete
+            }
+        );
     }
 }

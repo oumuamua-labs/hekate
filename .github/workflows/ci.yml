@@ -28,6 +28,9 @@ jobs:
       rsa: ${{ steps.f.outputs.rsa }}
       pqc: ${{ steps.f.outputs.pqc }}
       hekate: ${{ steps.f.outputs.hekate }}
+      formal: ${{ steps.f.outputs.formal }}
+      pins: ${{ steps.f.outputs.pins }}
+      fuzz: ${{ steps.f.outputs.fuzz }}
       workspace: ${{ steps.f.outputs.workspace }}
     steps:
       - uses: actions/checkout@v5
@@ -165,8 +168,34 @@ jobs:
               - 'hekate-program/**'
               - 'hekate-core/**'
               - 'hekate-crypto/**'
+              - 'formal/data/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
+            formal:
+              - 'formal/**'
+              - 'hekate-keccak/formal/**'
+              - '.github/workflows/ci.yml'
+            pins:
+              - 'formal/**'
+              - 'hekate-keccak/**'
+              - 'hekate-crypto/**'
+              - 'hekate-core/**'
+              - 'hekate-program/**'
+              - 'hekate-sdk/**'
+              - 'hekate-verifier/**'
+              - 'Cargo.lock'
+              - '.github/workflows/ci.yml'
+            fuzz:
+              - 'fuzz/**'
+              - 'hekate-sdk/**'
+              - 'hekate-verifier/**'
+              - 'hekate-program/**'
+              - 'hekate-core/**'
+              - 'hekate-crypto/**'
+              - 'hekate-prover-sys/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - '.github/workflows/ci.yml'
 
   fmt:
     name: Rustfmt
@@ -264,8 +293,8 @@ jobs:
             clippy_args: "--features std,blake3,forgery"
           - crate: hekate
             filter: hekate
-            test_args: "--release"
-            clippy_args: "--features secure-memory,table-math,dhat-heap"
+            test_args: "--release --features transcript-trace"
+            clippy_args: "--features secure-memory,table-math,dhat-heap,transcript-trace"
     steps:
       - name: Should run
         id: run
@@ -305,3 +334,95 @@ jobs:
       - if: steps.run.outputs.skip == 'false'
         name: Nextest
         run: cargo nextest run -p ${{ matrix.crate }} ${{ matrix.test_args }}
+
+  formal:
+    name: Formal gate
+    needs: changes
+    if: needs.changes.outputs.formal == 'true'
+    runs-on: ubuntu-24.04-arm
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch the locked crates
+        run: cargo fetch --locked
+      - name: Install elan
+        run: |
+          curl -sSfL -o elan.tar.gz \
+            https://github.com/leanprover/elan/releases/download/v4.4.0/elan-aarch64-unknown-linux-gnu.tar.gz
+          echo "45cde3006f82f98804c94cf2ca4949d117060a5f3cc8afa62f523759947ee21f  elan.tar.gz" \
+            | sha256sum -c -
+          tar -xzf elan.tar.gz
+          ./elan-init -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Fetch Mathlib's build
+        working-directory: formal
+        run: lake exe cache get
+      - name: Gate
+        working-directory: formal
+        run: ./check.sh
+      - name: Gates of the crates' packages
+        run: |
+          # Each crate with a formal/ package, which the formal filter above names too.
+          gates=(hekate-keccak/formal/check.sh)
+          found=$(git ls-files '*/formal/check.sh')
+          if [[ $found != "$(printf '%s\n' "${gates[@]}")" ]]; then
+            echo "::error::crate gates in the tree: ${found//$'\n'/ }; listed here: ${gates[*]}"
+            exit 1
+          fi
+          for gate in "${gates[@]}"; do
+            echo "::group::$gate"
+            "./$gate"
+            echo "::endgroup::"
+          done
+
+  pins:
+    name: Formal pins
+    needs: changes
+    if: needs.changes.outputs.pins == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch the locked crates
+        run: cargo fetch --locked
+      - name: Pins of the model
+        working-directory: formal
+        run: python3 -I tools/pins.py check pins.txt pins.toml .
+      - name: Pins of the crates' packages
+        working-directory: hekate-keccak/formal
+        run: python3 -I ../../formal/tools/pins.py check pins.txt pins.toml .
+
+  fuzz:
+    name: Fuzz target
+    needs: changes
+    if: needs.changes.outputs.fuzz == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - name: Fetch the locked crates
+        run: cargo fetch --manifest-path fuzz/Cargo.toml --locked
+      - name: One hekate-math in both locks
+        run: |
+          entry() { grep -A3 '^name = "hekate-math"$' "$1"; }
+          diff <(entry Cargo.lock) <(entry fuzz/Cargo.lock)
+      - name: Rustfmt
+        run: cargo fmt --manifest-path fuzz/Cargo.toml --check
+      - name: Clippy
+        run: cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --features seed -- -D warnings
+      - name: Seeds, each a proof the verifier accepts
+        run: cargo run --manifest-path fuzz/Cargo.toml --release --features seed --bin seed
+      - name: Fuzz for five minutes
+        run: cargo +nightly fuzz run verify -- -max_total_time=300 -timeout=10

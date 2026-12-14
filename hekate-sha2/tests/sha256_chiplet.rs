@@ -227,7 +227,8 @@ fn verdict_without_preflight(
         &proof,
         &mut vt,
         &config,
-    );
+    )
+    .map(|_| ());
 
     (outcome, proof_bytes, prove_secs)
 }
@@ -336,6 +337,7 @@ fn value_pin_verdict(program: &CircuitProgram<F>, trace: ColumnTrace) -> Result<
     let pinned_id = program_id(program).unwrap();
 
     HekateVerifier::<F, H>::verify(&pinned_id, program, &instance, &proof, &mut vt, &config)
+        .map(|_| ())
 }
 
 fn two_call_verdicts(
@@ -422,6 +424,7 @@ fn two_call_verdicts(
         let pinned_id = program_id(&program).unwrap();
 
         HekateVerifier::<F, H>::verify(&pinned_id, &program, &instance, &proof, &mut vt, &config)
+            .map(|_| ())
     })
 }
 

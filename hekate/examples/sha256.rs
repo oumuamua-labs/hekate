@@ -18,7 +18,6 @@ use hekate_sha2::{
     BLOCK_WORDS, CpuSha256Block, IV, ROUNDS, STATE_WORDS, Sha256Call, Sha256Chiplet, digest_bytes,
     pad_message,
 };
-use hekate_verifier::HekateVerifier;
 use rand::{TryRngCore, rngs::OsRng};
 use zeroize::Zeroizing;
 
@@ -253,10 +252,11 @@ fn main() {
 
     let pinned_id = args.run.audited_id(&st.program);
     let outcome = common::phase_with_mem("Verifying", || {
-        HekateVerifier::<F, H>::verify(
+        common::verify(
             &pinned_id,
             &st.program,
             &instance,
+            &witness,
             &proof,
             &mut verifier_transcript,
             &config,

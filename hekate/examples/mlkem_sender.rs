@@ -28,7 +28,6 @@ use hekate_program::define_columns;
 use hekate_program::permutation::{PermutationCheckSpec, Source};
 use hekate_program::{FixedShape, ProgramInstance, ProgramWitness};
 use hekate_prover_sys::prove;
-use hekate_verifier::HekateVerifier;
 use ml_kem::kem::Decapsulator;
 use ml_kem::{Ciphertext, Decapsulate, Generate, Kem, KeyExport, MlKem512, MlKem768, MlKem1024};
 use rand::{TryRngCore, rngs::OsRng};
@@ -581,10 +580,11 @@ where
 
     let pinned_id = args.audited_id(&program);
     let outcome = common::phase_with_mem("Verifying", || {
-        HekateVerifier::<F, H>::verify(
+        common::verify(
             &pinned_id,
             &program,
             &instance,
+            &witness,
             &proof,
             &mut verifier_transcript,
             &config,

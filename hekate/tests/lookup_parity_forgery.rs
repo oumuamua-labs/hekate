@@ -295,6 +295,7 @@ fn run_lookup(
         &mut verifier_ts,
         &config,
     )
+    .map(|_| ())
 }
 
 fn run_rank(
@@ -338,6 +339,7 @@ fn run_rank(
         &mut verifier_ts,
         &config,
     )
+    .map(|_| ())
 }
 
 // =========

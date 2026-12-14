@@ -88,7 +88,6 @@ impl<F: HardwareField> UnivariatePoly<F> {
     /// already in the hardware (flat) basis.
     pub fn evaluate_hw(&self, z_hw: Flat<F>) -> Flat<F> {
         let k = self.evals.len();
-        debug_assert!(k > 0);
 
         if k == 1 {
             return self.evals[0].to_hardware();

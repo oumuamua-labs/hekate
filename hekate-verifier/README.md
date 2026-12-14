@@ -29,7 +29,7 @@ Only proof bytes cross from the prover's side. Your build fixes four inputs befo
   accepts weak geometries and exists for tests.
 - **The instance**: the trace height and the public inputs the statement is about.
 
-`Ok(())` accepts. A `Rejection` names the first check that failed. `Program`: your own inputs disagree (the program,
+`Ok` accepts. A `Rejection` names the first check that failed. `Program`: your own inputs disagree (the program,
 the `Config`, the pinned id or the hasher width), and every proof fails alike. `Malformed`: the instance or the proof
 does not have the shape the program requires. Every other variant names the protocol check that caught the proof.
 
@@ -47,8 +47,8 @@ use hekate_math::Block256;
 use hekate_program::digest::ProgramId;
 use hekate_program::{Program, ProgramInstance};
 use hekate_sdk::deserialize_proof;
-use hekate_verifier::HekateVerifier;
 use hekate_verifier::rejection::Rejection;
+use hekate_verifier::{HekateVerifier, Verified};
 
 type F = Block256;
 
@@ -59,7 +59,7 @@ fn verify_one<P: Program<F> + Sync>(
     program: &P,
     instance: &ProgramInstance<F>,
     proof_bytes: &[u8],
-) -> Result<(), Rejection> {
+) -> Result<Verified, Rejection> {
     // Bytes that do not parse return Rejection::Malformed
     let proof = deserialize_proof::<F>(proof_bytes)?;
 

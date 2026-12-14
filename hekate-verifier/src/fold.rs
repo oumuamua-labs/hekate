@@ -23,6 +23,7 @@ const MAX_COSET: usize = 1 << MAX_FOLD_ARITY_LOG;
 pub struct FoldClaims<'a, F, H: Hasher> {
     pub trace_root: &'a H::Digest,
     pub helper_root: Option<&'a H::Digest>,
+    pub fixed_root: Option<&'a H::Digest>,
     pub point: &'a [Flat<F>],
     pub masters: &'a [Flat<F>],
 }
@@ -106,7 +107,7 @@ pub fn verify<F, H>(
     claims: FoldClaims<'_, F, H>,
     proof: &FoldEvalProof<F>,
     transcript: &mut Transcript<H>,
-) -> Result<(), Rejection>
+) -> Result<Vec<usize>, Rejection>
 where
     F: TowerField + HardwareField + BinaryFieldExtras + TraceCompatibleField,
     H: Hasher,
@@ -201,7 +202,7 @@ where
         1 << (layout.num_vars() + layout.log_inv_rate() - a),
     )?;
 
-    let mut poly_trees = Vec::with_capacity(2);
+    let mut poly_trees = Vec::with_capacity(3);
     let mut round_trees = Vec::with_capacity(rounds - 1);
 
     for (tree, opening) in layout.trees().iter().zip(&proof.openings) {
@@ -211,6 +212,12 @@ where
                 *claims
                     .helper_root
                     .ok_or(malformed("helper tree without a root"))?,
+                Tag::PoolLeaf,
+            ),
+            TreeKind::Polys(PolyKind::Fixed) => (
+                *claims
+                    .fixed_root
+                    .ok_or(malformed("fixed tree without a root"))?,
                 Tag::PoolLeaf,
             ),
             TreeKind::Round(c) => (
@@ -223,7 +230,7 @@ where
             return Err(malformed("round tree leaves do not hold the fold field").into());
         }
 
-        let opened = open_tree::<F, H>(tree, opening, &root, tag, a, &queries)?;
+        let opened = open_tree::<F, H>(tree, opening, &root, tag, layout, &queries)?;
 
         match tree.kind {
             TreeKind::Polys(_) => poly_trees.push((tree, opened)),
@@ -231,11 +238,9 @@ where
         }
     }
 
-    let mut final_positions: Vec<usize> =
-        queries.iter().map(|&q| q >> (a * (rounds - 1))).collect();
-
-    final_positions.sort_unstable();
-    final_positions.dedup();
+    let final_positions = layout
+        .opened_positions(rounds, &queries)
+        .ok_or(malformed("fold layout has no round"))?;
 
     let final_code = kernel.encode_final(&final_layer, &final_positions)?;
 
@@ -324,7 +329,7 @@ where
         }
     }
 
-    Ok(())
+    Ok(queries)
 }
 
 fn open_tree<'p, F, H>(
@@ -332,19 +337,19 @@ fn open_tree<'p, F, H>(
     opening: &'p TreeOpening,
     root: &H::Digest,
     tag: Tag,
-    arity_log: usize,
+    layout: &FoldLayout,
     queries: &[usize],
 ) -> Result<OpenedTree<'p>, Rejection>
 where
     F: TowerField,
     H: Hasher,
 {
-    let shift = arity_log * (tree.open_round - 1);
-
-    let mut distinct: Vec<usize> = queries.iter().map(|&q| q >> shift).collect();
-
-    distinct.sort_unstable();
-    distinct.dedup();
+    let (Some(shift), Some(distinct)) = (
+        layout.query_shift(tree.open_round),
+        layout.opened_positions(tree.open_round, queries),
+    ) else {
+        return Err(malformed("tree opens outside the fold rounds").into());
+    };
 
     let leaf_bytes = tree.leaf_bytes;
 
@@ -364,6 +369,7 @@ where
         queries.len(),
         &hashes,
         &opening.multiproof,
+        layout.merkle_arity(),
     );
 
     if !accepted {

@@ -2,12 +2,68 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Single-pass program authoring.
+//! A `Circuit` records a program in one pass and compiles it into
+//! a `CircuitProgram`, deriving offsets, bus endpoints, kernel hints
+//! and the expander. Public inputs exist only through `publish`.
 //!
-//! A `Circuit` records declarations in order and compiles
-//! them into a `CircuitProgram`. Offsets, bus endpoints,
-//! kernel hints, and the expander are engine-derived;
-//! public inputs exist only through `publish`.
+//! # Examples
+//!
+//! ```
+//! use hekate_math::{Block256, TowerField};
+//! use hekate_program::circuit::{Circuit, Col};
+//! use hekate_program::{FixedShape, define_columns};
+//!
+//! type F = Block256;
+//!
+//! define_columns! {
+//!     Checksum {
+//!         WORD: B32,
+//!         ACC: B32,
+//!         ACTIVE: Bit,
+//!     }
+//! }
+//!
+//! # fn main() -> hekate_core::errors::Result<()> {
+//! // One row per word and one for the result, padded to a power of two
+//! let words: usize = 5;
+//! let mut cx = Circuit::<F>::new("XorChecksum", (words + 1).next_power_of_two())?;
+//!
+//! let cols = cx.schema(&Checksum::build_layout());
+//! let word = cols.at(Checksum::WORD);
+//! let acc = cols.at(Checksum::ACC);
+//! let active = cols.at(Checksum::ACTIVE);
+//!
+//! let cs = cx.cs();
+//!
+//! // Cell readers on this row and on the next one
+//! let col = |c: Col| cs.col(c.index());
+//! let next = |c: Col| cs.next(c.index());
+//!
+//! // On active rows the next ACC is ACC + WORD, and + is XOR in a binary field
+//! cs.constrain_named("xor_step", col(active) * (next(acc) + col(acc) + col(word)));
+//!
+//! // ACTIVE is fixed by the program: 1 on the first words rows
+//! cx.fix(
+//!     active,
+//!     FixedShape::Cadence {
+//!         stride: 1,
+//!         count: words,
+//!         origin: 0,
+//!         values: vec![F::ONE],
+//!     },
+//! );
+//!
+//! // The accumulator starts at zero
+//! cx.boundary(acc, 0, F::ZERO);
+//!
+//! // The checksum, ACC on the row after the last word, is public
+//! cx.publish(acc, words);
+//!
+//! let program = cx.compile()?;
+//! # let _ = program;
+//! # Ok(())
+//! # }
+//! ```
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -20,7 +76,7 @@ use crate::chiplet::ChipletDef;
 use crate::constraint::builder::ConstraintSystem;
 use crate::constraint::{BoundaryConstraint, BoundaryTarget, ConstraintAst};
 use crate::digest::{self, ProgramId};
-use crate::expander::VirtualExpander;
+use crate::expander::{ColumnRead, VirtualExpander};
 use crate::outer::TableStatics;
 use crate::permutation::{
     PermutationCheckSpec, RankTable, Service, Source, TableHeight, validate_bus_set,
@@ -147,6 +203,8 @@ pub struct Mounted {
 }
 
 impl Mounted {
+    /// Gives the host column of the chiplet's column `local`.
+    ///
     /// # Panics
     /// `local >= num_columns()`.
     pub fn col(&self, local: usize) -> Col {
@@ -172,8 +230,8 @@ impl Mounted {
     }
 }
 
-/// Recorder for one program: main-table declarations
-/// plus mounted and attached chiplets.
+/// The recorder of one program, its main table's
+/// declarations and the chiplets it mounts and attaches.
 pub struct Circuit<F: TowerField> {
     name: String,
     num_rows: usize,
@@ -193,6 +251,8 @@ pub struct Circuit<F: TowerField> {
 }
 
 impl<F: TowerField + HardwareField> Circuit<F> {
+    /// Starts recording program `name` with `num_rows` rows.
+    ///
     /// # Errors
     /// `num_rows` not a power of two.
     pub fn new(name: &str, num_rows: usize) -> errors::Result<Self> {
@@ -227,8 +287,7 @@ impl<F: TowerField + HardwareField> Circuit<F> {
         self.num_rows
     }
 
-    /// Constraint DSL over the recorded columns.
-    /// Column handles convert via `Col::index`.
+    /// Gives the constraint system, whose `col` and `next` take `Col::index`.
     pub fn cs(&self) -> &ConstraintSystem<F> {
         &self.cs
     }
@@ -274,8 +333,8 @@ impl<F: TowerField + HardwareField> Circuit<F> {
     }
 
     /// Commits `count` `storage` columns that constraints see
-    /// whole, as one expander entry: `columns` merges adjacent
-    /// same-type runs and the entries enter `program_id`.
+    /// whole, as one expander entry, which `columns` merges
+    /// with adjacent runs of its type and `program_id` hashes.
     pub fn pass_through(&mut self, count: usize, storage: ColumnType) -> ColRange {
         self.flush_pending();
 
@@ -296,8 +355,8 @@ impl<F: TowerField + HardwareField> Circuit<F> {
     }
 
     /// Commits `count` `storage` columns (`B8` to `B64`) that
-    /// constraints see as bits: `bits(i).at(k)` is bit `k` of
-    /// column `i`. `reuse_pass_through` also shows them whole.
+    /// constraints see as bits, `bits(i).at(k)` being bit `k` of
+    /// column `i`, and `reuse_pass_through` shows them whole too.
     pub fn expand_bits(&mut self, count: usize, storage: ColumnType) -> Packed {
         self.flush_pending();
 
@@ -325,8 +384,8 @@ impl<F: TowerField + HardwareField> Circuit<F> {
     }
 
     /// Lets constraints read committed columns `src` whole
-    /// without committing them again: the `Packed` from
-    /// `expand_bits` or a slice of `Mounted::physical()`.
+    /// without committing them again, `src` being the `Packed`
+    /// of `expand_bits` or a slice of `Mounted::physical()`.
     pub fn reuse_pass_through(&mut self, src: impl Into<PhysRange>) -> ColRange {
         let src = src.into();
 
@@ -378,8 +437,8 @@ impl<F: TowerField + HardwareField> Circuit<F> {
         }
     }
 
-    /// Committed columns behind `cols`, a range of
-    /// declared columns or of a whole-column view.
+    /// Finds the committed columns behind `cols`, a range
+    /// of declared columns or of a whole-column view.
     pub fn physical(&self, cols: ColRange) -> errors::Result<PhysRange> {
         let pending = self.pending_run.map_or(0, |(_, count)| count);
         let flushed = self.num_virtual - pending;
@@ -388,7 +447,10 @@ impl<F: TowerField + HardwareField> Circuit<F> {
         let whole = |virt: usize| match virt {
             v if v >= self.num_virtual => None,
             v if v >= flushed => Some(tail + (v - flushed)),
-            v => self.expander.whole_column(v),
+            v => match self.expander.column_read(v) {
+                Some(ColumnRead::Whole(column)) => Some(column),
+                Some(ColumnRead::Plane { .. }) | None => None,
+            },
         };
 
         let start = whole(cols.start)
@@ -406,8 +468,7 @@ impl<F: TowerField + HardwareField> Circuit<F> {
         }
     }
 
-    /// Pins `col` to `shape`; the verifier evaluates
-    /// the shape's MLE for itself at `r_final`.
+    /// Pins `col` to `shape`, whose MLE the verifier evaluates for itself.
     pub fn fix(&mut self, col: Col, shape: FixedShape<F>) {
         self.fixed.push(FixedColumn {
             col_idx: col.index(),
@@ -415,8 +476,8 @@ impl<F: TowerField + HardwareField> Circuit<F> {
         });
     }
 
-    /// Constant-target pin;
-    /// public inputs enter only through `publish`.
+    /// Pins `col` at `row` to the constant `value`.
+    /// A public input enters through `publish` alone.
     pub fn boundary(&mut self, col: Col, row: usize, value: F) {
         self.boundaries.push(BoundaryConstraint {
             col_idx: col.index(),
@@ -425,7 +486,7 @@ impl<F: TowerField + HardwareField> Circuit<F> {
         });
     }
 
-    /// Requester endpoint of `service` on this table.
+    /// Adds this table's request endpoint of `service`.
     pub fn call(&mut self, service: &Service, values: &[Col], selector: Col) -> errors::Result<()> {
         let cols: Vec<usize> = values.iter().map(|c| c.index()).collect();
         let spec = service.request(&cols, selector.index())?;
@@ -435,14 +496,14 @@ impl<F: TowerField + HardwareField> Circuit<F> {
         Ok(())
     }
 
-    /// Raw bus endpoint for shapes `Service` does
-    /// not model (positional, paired, waivered).
+    /// Adds a raw bus endpoint, for the positional, paired
+    /// or waivered shapes that `Service` does not model.
     pub fn bus(&mut self, bus_id: &str, spec: PermutationCheckSpec) {
         self.buses.push((String::from(bus_id), spec));
     }
 
-    /// Mounts a chiplet inline: its artifacts and bus endpoints
-    /// merge into this table at engine-computed offsets.
+    /// Mounts a chiplet inline, merging its artifacts and bus
+    /// endpoints into this table at offsets the engine computes.
     pub fn mount(&mut self, def: ChipletDef<F>) -> Mounted {
         self.mount_inner(def, true)
     }
@@ -453,15 +514,14 @@ impl<F: TowerField + HardwareField> Circuit<F> {
         self.mount_inner(def, false)
     }
 
-    /// Attaches a chiplet as an independent table
-    /// with its own trace, commitment, and ZeroCheck.
+    /// Attaches a chiplet as its own table, with its own trace and ZeroCheck.
     pub fn attach(&mut self, def: ChipletDef<F>) {
         self.chiplet_defs.push(def);
     }
 
-    /// Attaches `defs` as independent tables, renaming every bus
-    /// but `external` to `"{namespace}::{id}"`: two attached
-    /// groups whose buses share an id cannot trade tokens.
+    /// Attaches `defs` as independent tables and renames every
+    /// bus but `external` to `"{namespace}::{id}"`, which
+    /// keeps two groups sharing a bus id from trading tokens.
     pub fn attach_namespaced(
         &mut self,
         namespace: &str,
@@ -505,9 +565,8 @@ impl<F: TowerField + HardwareField> Circuit<F> {
         Ok(())
     }
 
-    /// Pins `col` at `row` to a fresh public input slot,
-    /// returned. Whether the AIR determines the pinned
-    /// cell is the audited circuit's burden, not checked.
+    /// Pins `col` at `row` to a fresh public input slot and returns it.
+    /// Whether the AIR determines the cell is the audited circuit's burden.
     pub fn publish(&mut self, col: Col, row: usize) -> usize {
         let slot = self.next_slot();
 
@@ -537,7 +596,6 @@ impl<F: TowerField + HardwareField> Circuit<F> {
         }
 
         let one_to_one = expander.num_virtual_columns() == expander.num_physical_columns();
-        let virtual_layout = expander.virtual_layout().to_vec();
 
         let ast = self.cs.build();
 
@@ -559,8 +617,6 @@ impl<F: TowerField + HardwareField> Circuit<F> {
                 });
             }
         }
-
-        validate_fixed_columns(&self.fixed, &virtual_layout, Some(num_vars))?;
 
         for bc in &self.boundaries {
             if let BoundaryTarget::PublicInput(slot) = bc.target
@@ -628,15 +684,15 @@ impl<F: TowerField + HardwareField> Circuit<F> {
 
         let table = ChipletDef::from_parts(
             self.name,
-            width,
             ast,
             self.physical,
-            virtual_layout,
             self.boundaries,
             self.fixed,
             (!one_to_one).then_some(expander),
             self.buses,
         );
+
+        validate_fixed_columns(table.pins(), table.virtual_column_layout(), Some(num_vars))?;
 
         Ok(CircuitProgram {
             table,
@@ -790,20 +846,12 @@ impl<F: TowerField> Air<F> for CircuitProgram<F> {
         self.table.name()
     }
 
-    fn num_columns(&self) -> usize {
-        self.table.num_columns()
-    }
-
     fn boundary_constraints(&self) -> Vec<BoundaryConstraint<F>> {
         self.table.boundary_constraints()
     }
 
     fn column_layout(&self) -> &[ColumnType] {
         self.table.column_layout()
-    }
-
-    fn virtual_column_layout(&self) -> &[ColumnType] {
-        self.table.virtual_column_layout()
     }
 
     fn permutation_checks(&self) -> Vec<(String, PermutationCheckSpec)> {
@@ -1110,9 +1158,7 @@ mod tests {
 
         ChipletDef::from_parts(
             name.to_string(),
-            layout.len(),
             fixture_ast(seed),
-            layout.clone(),
             layout,
             vec![
                 BoundaryConstraint::with_constant(0, 3, wide(seed + 9)),
@@ -1363,7 +1409,7 @@ mod tests {
             Air::<F>::num_columns(&def),
             def.constraint_ast(),
             def.column_layout().to_vec(),
-            def.virtual_column_layout().to_vec(),
+            def.virtual_column_layout(),
             def.boundary_constraints(),
             Air::<F>::fixed_columns(&def),
             def.virtual_expander().cloned(),
@@ -1655,19 +1701,19 @@ mod tests {
     fn program_id_matches_recorded_ids() {
         let recorded = match hekate_crypto::default_hasher_name() {
             "hekate_crypto::blake3::Blake3Hasher" => [
-                "b2ffe939865f3b608f1a0035b5e186254ecab1ba15ee835edf676ebef11da861",
+                "8d70847b0e25c3a49171941b42a6c4e14ff598bda6b6ff12261db5d8bd00fd8c",
                 "975ef2a5553cb69ad20c96aa58087ef84ea4036f1eb419d2a2a1bd8d0bd23e3c",
             ],
             "hekate_crypto::sha256::Sha256Hasher" => [
-                "189729e6d93811c94f5821e373f273e0f7cc0fe86e7e5d09200baad9eb388f37",
+                "0d9db26c44795e6399c71289f721467c8a448de6100286303577f7d906b61aaa",
                 "626c2a1ab02f52142a0fac1c4df31dd5fd365e965c1fca49db0ada1bf3390bf2",
             ],
             "hekate_crypto::sha3::Sha3_256Hasher" => [
-                "154c1a72c9c243ed2b61f41e26118762722fd95de48613a907a897a6f5cd526d",
+                "15c39c5fdf70661b460ff689d692a6007c7276465e02da320a804c00b34ea6bd",
                 "fca651dc274b1856aea4dc2d816a95a807c15ba431233427deac3d6fbff5f219",
             ],
             "hekate_crypto::shake256::Shake256Hasher" => [
-                "3da638f63684656fbdb0891732e8f84950da9e7a33bef9909ad517bf42eab26ff0281a1de01287ae38eec9b1bb153aa4468714b097d91ba0c6c508355c9bf633",
+                "df8c5d0f7a93903a9c5774d0dcc8d4bc23e7ca391bf97d41d84c100b08a0bcb9a66ee2aaa5a4cf0a082fcdc427bfcc84cb1878184ac89c4d97dff742600eb603",
                 "12d6e961ab5bce9b956113b154297fd5268d83906e2cc98231cd2fbbebfabf7e7567940644fd9eb26080188653b44f113a137cf3fbee59dbd0cfe7515cc7731f",
             ],
             other => panic!("no recorded ids for {other}"),

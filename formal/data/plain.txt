@@ -1,0 +1,285 @@
+hekate-formal-cross 2
+case plain
+digest 32
+preimage 68656b6174652d70726f6772616d2d69642d76320b00000000000000466f726d616c506c61696e0200000000000000030005000000000000000001000000000000000000010000000000000201000000020000000300000000030000000100000000000000040000000000000000000000000000000000000000000000000000000001000000000000000100000000000000000200000000000000000000000000000000000000000000000000000000000000
+heights 3
+public
+table 0 2
+col 8c37f661 8c37f661 8c37f661 8c37f661 8c37f661 8c37f661 8c37f661 8c37f661
+col 1 1 1 1 1 1 1 0
+break rule 0 1 1 1
+edit 0 0 3 5
+proof zero_knowledge 0 outer/Linear
+proof base 0 zerocheck/Main/Sumcheck
+proof fixed_tree 0 zerocheck/Main/Sumcheck
+config zero_knowledge 1 4 1 2 1 1 0 4
+op m program_id
+op u num_columns 2
+op u num_rows 8
+op u zero_knowledge 1
+op u num_queries 4
+op u log_inv_rate 1
+op u fold_arity_log 2
+op u early_stop_vars 1
+op u merkle_arity_log 1
+op u fixed_tree 0
+op u outer_queries 4
+op u main_row_bytes 24
+op l public_input 0
+op m trace_root
+op m pad_root
+op c bus_gamma
+op c bus_beta
+op u lookup_bus_count 0
+op m logup_h_root
+op u logup_claim_count 0
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op f final_val
+op u logup_h_count 0
+op m claims_root
+op m eval_batch_start
+op c eval_eta
+op c eval_rho
+op c eval_rho
+op c eval_rho
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op f final_val
+op l eval_masters 1
+op l eval_masks 2
+op c fold_lambda
+op l fold_round 2
+op c fold_challenge
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op l fold_round 2
+op c fold_challenge
+op l fold_final_layer 1
+op i fold_query 4
+op m aux_root
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op c outer_r_data
+op l outer_w_data 32
+op c outer_r_mask
+op c outer_r_mask
+op l outer_w_mask 64
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op c outer_r_lin
+op l outer_q 64
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op c outer_r_quad
+op l outer_p0 64
+op i outer_idx 4
+config base 0 4 1 1 1 1 0 4
+op m program_id
+op u num_columns 2
+op u num_rows 8
+op u zero_knowledge 0
+op u num_queries 4
+op u log_inv_rate 1
+op u fold_arity_log 1
+op u early_stop_vars 1
+op u merkle_arity_log 1
+op u fixed_tree 0
+op u outer_queries 4
+op u main_row_bytes 8
+op l public_input 0
+op m trace_root
+op c bus_gamma
+op c bus_beta
+op u lookup_bus_count 0
+op u logup_claim_count 0
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op f final_val
+op u logup_h_count 0
+op l claimed_val 3
+op m eval_batch_start
+op c eval_eta
+op c eval_rho
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op f final_val
+op l eval_masters 1
+op l eval_masks 0
+op c fold_lambda
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op l fold_final_layer 2
+op i fold_query 4
+config fixed_tree 0 4 1 2 1 2 1 4
+op m program_id
+op u num_columns 2
+op u num_rows 8
+op u zero_knowledge 0
+op u num_queries 4
+op u log_inv_rate 1
+op u fold_arity_log 2
+op u early_stop_vars 1
+op u merkle_arity_log 2
+op u fixed_tree 1
+op u outer_queries 4
+op u main_row_bytes 8
+op l public_input 0
+op m trace_root
+op c bus_gamma
+op c bus_beta
+op u lookup_bus_count 0
+op u logup_claim_count 0
+op c alpha
+op c r_zerocheck
+op c r_zerocheck
+op c r_zerocheck
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op l round_poly 4
+op c challenge_r
+op f final_val
+op u logup_h_count 0
+op l claimed_val 3
+op m eval_batch_start
+op c eval_eta
+op c eval_rho
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op c eval_rmix
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op l round_poly 3
+op c challenge_r
+op f final_val
+op l eval_masters 1
+op l eval_masks 0
+op c fold_lambda
+op l fold_round 2
+op c fold_challenge
+op l fold_round 2
+op c fold_challenge
+op m fold_round_root
+op l fold_round 2
+op c fold_challenge
+op l fold_round 2
+op c fold_challenge
+op l fold_final_layer 1
+op i fold_query 4

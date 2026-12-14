@@ -19,7 +19,6 @@ use hekate_program::chiplet::ChipletDef;
 use hekate_program::circuit::{Circuit, CircuitProgram};
 use hekate_program::{ProgramInstance, ProgramWitness};
 use hekate_prover_sys::prove;
-use hekate_verifier::HekateVerifier;
 use rand::{TryRngCore, rngs::OsRng};
 use zeroize::Zeroizing;
 
@@ -136,10 +135,11 @@ fn main() {
 
     let pinned_id = args.audited_id(&program);
     let outcome = common::phase_with_mem("Verifying", || {
-        HekateVerifier::<F, H>::verify(
+        common::verify(
             &pinned_id,
             &program,
             &instance,
+            &witness,
             &proof,
             &mut verifier_transcript,
             &config,

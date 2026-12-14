@@ -27,6 +27,7 @@ sha2 = ["hekate-core/sha2"]
 sha3 = ["hekate-core/sha3"]
 shake256 = ["hekate-core/shake256"]
 parallel = [
+    "dep:rayon",
     "hekate-core/parallel",
     "hekate-math/parallel",
 ]
@@ -36,3 +37,4 @@ hekate-core = { workspace = true }
 hekate-crypto = { workspace = true }
 hekate-math = { workspace = true }
 hashbrown = { workspace = true }
+rayon = { workspace = true, optional = true }

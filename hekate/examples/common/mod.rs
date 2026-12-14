@@ -4,11 +4,16 @@
 
 use hekate_core::config::{CodeRate, Config};
 use hekate_core::proofs::InnerProof;
-use hekate_crypto::Digest;
-use hekate_math::TowerField;
-use hekate_program::Program;
+use hekate_core::trace::{Trace, TraceCompatibleField};
+use hekate_crypto::merkle::MerkleArity;
+use hekate_crypto::transcript::Transcript;
+use hekate_crypto::{Digest, Hasher};
+use hekate_math::{BinaryFieldExtras, HardwareField, PackableField, TowerField};
 use hekate_program::digest::{ProgramId, program_id, program_id_hex};
+use hekate_program::{Program, ProgramInstance, ProgramWitness};
+use hekate_verifier::prepared::{Heights, PreparedProgram, VerifierScratch};
 use hekate_verifier::rejection::Rejection;
+use hekate_verifier::{HekateVerifier, Verified};
 use std::time::Instant;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
@@ -19,13 +24,21 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 
 #[derive(clap::Parser)]
 pub struct RunArgs {
-    /// Code rate of the pool commitment: 1/2 or 1/4.
+    /// Code rate of the pool commitment: 1/2, 1/4 or 1/8.
     #[arg(long, default_value = "1/2", value_parser = parse_rate)]
     rate: CodeRate,
 
     /// Prove in the clear instead of in zero knowledge.
     #[arg(long)]
     no_zk: bool,
+
+    /// Commit pins and rank clocks in the fixed tree, in the clear.
+    #[arg(long, requires = "no_zk")]
+    fixed_tree: bool,
+
+    /// Children per Merkle node: 2, or 4 in the clear.
+    #[arg(long, default_value = "2", value_parser = parse_arity, requires_if("4", "no_zk"))]
+    merkle_arity: MerkleArity,
 
     /// The audited program_id a deployment pins, in lowercase hex.
     /// Unset, the run derives its own and the verifier's drift check cannot fire.
@@ -38,6 +51,8 @@ impl RunArgs {
     pub fn config(&self) -> Config {
         Config {
             zero_knowledge: !self.no_zk,
+            merkle_arity: self.merkle_arity,
+            fixed_tree: self.fixed_tree,
             ..Config::prod_at(self.rate)
         }
     }
@@ -270,27 +285,38 @@ where
         return segment_sz;
     };
 
+    let claims_root_sz = enc_size(&outer.claims_root, cfg);
+    let products_sz = enc_size(&outer.products, cfg);
     let aux_root_sz = enc_size(&outer.aux_root, cfg);
-    let int_sz = enc_size(&outer.interleaved, cfg);
+    let int_sz = enc_size(&outer.data_interleaved, cfg);
+    let mask_int_sz = enc_size(&outer.mask_interleaved, cfg);
     let lin_sz = enc_size(&outer.linear, cfg);
     let quad_sz = enc_size(&outer.quadratic, cfg);
 
-    let columns_sz =
-        enc_size(&outer.pad_opening.columns, cfg) + enc_size(&outer.aux_opening.columns, cfg);
+    let columns_sz = enc_size(&outer.pad_opening.columns, cfg)
+        + enc_size(&outer.claims_opening.columns, cfg)
+        + enc_size(&outer.aux_opening.columns, cfg);
 
     let pad_values_sz = enc_size(&outer.pad_opening.values, cfg);
     let pad_path_sz = enc_size(&outer.pad_opening.multiproof, cfg);
+    let claims_values_sz = enc_size(&outer.claims_opening.values, cfg);
+    let claims_path_sz = enc_size(&outer.claims_opening.multiproof, cfg);
     let aux_values_sz = enc_size(&outer.aux_opening.values, cfg);
     let aux_path_sz = enc_size(&outer.aux_opening.multiproof, cfg);
 
     println!("  Outer Argument (zk-Ligero):");
+    println!("    Claims Root:          {:>8} bytes", claims_root_sz);
+    println!("    Product Levels:       {:>8} bytes", products_sz);
     println!("    AUX Root:             {:>8} bytes", aux_root_sz);
     println!("    Interleaved Response: {:>8} bytes", int_sz);
+    println!("    Mask Interleaved:     {:>8} bytes", mask_int_sz);
     println!("    Linear Response:      {:>8} bytes", lin_sz);
     println!("    Quadratic Response:   {:>8} bytes", quad_sz);
     println!("    Query Columns:        {:>8} bytes", columns_sz);
     println!("    PAD Opened Values:    {:>8} bytes", pad_values_sz);
     println!("    PAD Merkle Path:      {:>8} bytes", pad_path_sz);
+    println!("    Claims Opened Values: {:>8} bytes", claims_values_sz);
+    println!("    Claims Merkle Path:   {:>8} bytes", claims_path_sz);
     println!("    AUX Opened Values:    {:>8} bytes", aux_values_sz);
     println!("    AUX Merkle Path:      {:>8} bytes", aux_path_sz);
     println!("    Segment total:        {:>8} bytes", segment_sz);
@@ -298,14 +324,59 @@ where
     segment_sz
 }
 
-pub fn result(outcome: Result<(), Rejection>) {
+pub fn result(outcome: Result<Verified, Rejection>) {
     println!("==================================================");
 
     match outcome {
-        Ok(()) => println!("SUCCESS"),
+        Ok(_) => println!("SUCCESS"),
         Err(rejection) => {
             println!("FAILURE: {rejection}");
             std::process::exit(1);
+        }
+    }
+}
+
+/// Verifies `proof` under `config`; under the fixed tree against
+/// the key of the heights `witness` holds, derived in this call.
+pub fn verify<F, H, P>(
+    program_id: &ProgramId,
+    program: &P,
+    instance: &ProgramInstance<F>,
+    witness: &ProgramWitness<F>,
+    proof: &InnerProof<F>,
+    transcript: &mut Transcript<H>,
+    config: &Config,
+) -> Result<Verified, Rejection>
+where
+    F: HardwareField + PackableField + TraceCompatibleField + BinaryFieldExtras + From<u128>,
+    H: Hasher,
+    P: Program<F> + Sync,
+{
+    match config.fixed_tree {
+        false => {
+            HekateVerifier::<F, H>::verify(program_id, program, instance, proof, transcript, config)
+        }
+        true => {
+            let shape = Heights {
+                main_rows: instance.num_rows(),
+                chiplet_rows: witness
+                    .chiplet_traces
+                    .iter()
+                    .map(|trace| 1 << trace.num_vars())
+                    .collect(),
+            };
+
+            let prepared = PreparedProgram::keyed::<P, H>(program, config, &[shape])
+                .map_err(Rejection::Program)?;
+
+            HekateVerifier::<F, H>::verify_prepared(
+                program_id,
+                &prepared,
+                instance,
+                proof,
+                transcript,
+                &mut VerifierScratch::new(),
+            )
         }
     }
 }
@@ -314,7 +385,8 @@ fn parse_rate(s: &str) -> Result<CodeRate, String> {
     match s {
         "1/2" => Ok(CodeRate::Half),
         "1/4" => Ok(CodeRate::Quarter),
-        _ => Err(format!("expected 1/2 or 1/4, got {s}")),
+        "1/8" => Ok(CodeRate::Eighth),
+        _ => Err(format!("expected 1/2, 1/4 or 1/8, got {s}")),
     }
 }
 
@@ -335,6 +407,14 @@ fn decode_id(s: &str) -> Option<ProgramId> {
     }
 
     Some(out)
+}
+
+fn parse_arity(s: &str) -> Result<MerkleArity, String> {
+    match s {
+        "2" => Ok(MerkleArity::Two),
+        "4" => Ok(MerkleArity::Four),
+        _ => Err(format!("expected 2 or 4, got {s}")),
+    }
 }
 
 fn enc_size<T: serde::Serialize>(val: &T, cfg: bincode::config::Configuration) -> usize {

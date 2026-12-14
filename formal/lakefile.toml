@@ -1,0 +1,30 @@
+# SPDX-FileCopyrightText: 2026 Andrei Kochergin <andrei@oumuamua.dev>
+# SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
+# SPDX-License-Identifier: AGPL-3.0-only
+
+name = "hekate"
+version = "0.40.0"
+defaultTargets = ["Hekate", "HekateTests"]
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+warningAsError = true
+
+[[require]]
+name = "mathlib"
+scope = "leanprover-community"
+rev = "v4.36.0"
+
+[[lean_lib]]
+name = "Hekate"
+globs = ["Hekate.*"]
+
+[[lean_lib]]
+name = "HekateTests"
+globs = ["HekateTests.*"]
+
+[[lean_lib]]
+name = "CrossData"
+srcDir = "tools"
+roots = ["CrossData"]

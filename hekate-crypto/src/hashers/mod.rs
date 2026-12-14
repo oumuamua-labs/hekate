@@ -53,7 +53,8 @@ pub trait Digest:
         Some(digest)
     }
 
-    /// The leading 32 bytes: tags and seeds are that wide.
+    /// The leading 32 bytes, all that a challenge, a bus tag,
+    /// a pad entry or a seed drawn from the digest reads.
     fn leading(&self) -> [u8; 32] {
         let mut out = [0u8; 32];
         out.copy_from_slice(&self.as_ref()[..32]);

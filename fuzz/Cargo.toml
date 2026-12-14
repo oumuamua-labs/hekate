@@ -1,0 +1,39 @@
+[package]
+name = "hekate-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[features]
+seed = ["dep:hekate-prover-sys"]
+
+[dependencies]
+hekate-math = { version = "0.13", default-features = false, features = ["std"] }
+hekate-crypto = { path = "../hekate-crypto", default-features = false, features = ["std", "blake3"] }
+hekate-core = { path = "../hekate-core", default-features = false, features = ["std", "blake3"] }
+hekate-program = { path = "../hekate-program", default-features = false, features = ["std", "blake3"] }
+hekate-verifier = { path = "../hekate-verifier", default-features = false, features = ["std", "blake3"] }
+hekate-sdk = { path = "../hekate-sdk", default-features = false, features = ["std", "blake3"] }
+hekate-prover-sys = { path = "../hekate-prover-sys", default-features = false, features = ["blake3", "public"], optional = true }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "verify"
+path = "fuzz_targets/verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "seed"
+path = "src/bin/seed.rs"
+required-features = ["seed"]
+test = false
+doc = false
+bench = false
+
+[workspace]
