@@ -32,4 +32,4 @@ pub use program::BundleProgram;
 pub use wire::bundle::{
     DeserializedBundle, deserialize_bundle, serialize_bundle, serialize_bundle_header,
 };
-pub use wire::proof::{deserialize_proof, serialize_proof_bytes};
+pub use wire::proof::{ProofSizes, deserialize_proof, proof_sizes, serialize_proof_bytes};
