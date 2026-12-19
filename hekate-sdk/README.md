@@ -48,6 +48,7 @@ the constraints you wrote; a constraint you left out never fails.
 |:---------------------------------------------|:-------------------------------------------------------------------------|
 | `preflight`                                  | Checks a witness without proving                                         |
 | `serialize_proof_bytes`, `deserialize_proof` | A proof to bytes for the wire, and back                                  |
+| `proof_sizes`                                | The bytes each part of a proof takes on the wire                         |
 | `serialize_bundle`, `deserialize_bundle`     | The program, instance, witness and configuration in one buffer, and back |
 | `serialize_bundle_header`                    | The same without the witness: the header the prover binary reads         |
 

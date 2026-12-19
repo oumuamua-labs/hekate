@@ -38,8 +38,8 @@ use hekate_program::digest::program_id;
 use hekate_program::permutation::{BusKind, PermutationCheckSpec, Source};
 use hekate_program::{Air, FixedColumn, FixedShape, Program, ProgramInstance, ProgramWitness};
 use hekate_sdk::{
-    BundleProgram, DeserializedBundle, deserialize_bundle, deserialize_proof, serialize_bundle,
-    serialize_bundle_header, serialize_proof_bytes,
+    BundleProgram, DeserializedBundle, deserialize_bundle, deserialize_proof, proof_sizes,
+    serialize_bundle, serialize_bundle_header, serialize_proof_bytes,
 };
 
 type F = Block256;
@@ -2015,4 +2015,83 @@ fn mounted_composite_keeps_nested_hints_on_wire() {
         program_id::<F, _>(&program).unwrap(),
         program_id::<F, _>(&BundleProgram::from_bundle(&restored)).unwrap()
     );
+}
+
+#[test]
+fn proof_parts_sum_to_wire_size() {
+    let multiproof = Multiproof {
+        siblings: vec![9u8; 32],
+        unreached: vec![11u8; 32],
+    };
+
+    let tree_opening = TreeOpening {
+        leaves: vec![1u8, 2, 3],
+        multiproof: multiproof.clone(),
+    };
+
+    let outer_opening = |seed: u128| OuterOpening {
+        columns: vec![3, 17],
+        values: (0..4).map(|i| wide(seed + i)).collect(),
+        multiproof: multiproof.clone(),
+    };
+
+    let outer = OuterProof {
+        claims_root: vec![6u8; 32],
+        products: vec![ProductLevel {
+            sums: vec![wide(400), wide(401)],
+            sumcheck: empty_sumcheck(),
+        }],
+        aux_root: vec![4u8; 32],
+        data_interleaved: vec![wide(100)],
+        mask_interleaved: vec![wide(150)],
+        linear: vec![wide(200)],
+        quadratic: vec![wide(300)],
+        pad_opening: outer_opening(1_000),
+        claims_opening: outer_opening(2_000),
+        aux_opening: outer_opening(3_000),
+    };
+
+    let proof = |zero_knowledge: bool, buses: bool| {
+        let tables = usize::from(buses);
+
+        let aux = || match buses {
+            true => LogUpAux::new(vec![wide(42)], vec![wide(43)]),
+            false => LogUpAux::new(vec![], vec![]),
+        };
+
+        let mask_masters = match zero_knowledge {
+            true => vec![wide(12), wide(13)],
+            false => vec![],
+        };
+
+        InnerProof::new(
+            vec![3u8; 32],
+            (zero_knowledge || buses).then(|| vec![7u8; 32]),
+            empty_sumcheck(),
+            aux(),
+            point_evaluation(),
+            eval_proof_with(vec![wide(2)], mask_masters, vec![tree_opening.clone()]),
+            vec![1 << 9; tables],
+            vec![empty_sumcheck(); tables],
+            (0..tables).map(|_| aux()).collect(),
+            vec![point_evaluation(); tables],
+            zero_knowledge.then(|| vec![5u8; 32]),
+            zero_knowledge.then(|| outer.clone()),
+        )
+    };
+
+    for zero_knowledge in [false, true] {
+        for buses in [false, true] {
+            let proof = proof(zero_knowledge, buses);
+
+            assert_eq!(
+                proof_sizes(&proof).total(),
+                serialize_proof_bytes(&proof).len()
+            );
+        }
+    }
+
+    let full = proof_sizes(&proof(true, true));
+
+    assert!(full.parts().iter().all(|&(_, bytes)| bytes > 0));
 }

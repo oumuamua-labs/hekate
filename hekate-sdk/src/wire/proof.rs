@@ -4,6 +4,7 @@
 
 use super::{verifier_opts, wire_err};
 use alloc::vec::Vec;
+use core::fmt;
 use flatbuffers::FlatBufferBuilder;
 use hekate_core::errors::Result;
 use hekate_core::poly::UnivariatePoly;
@@ -18,171 +19,127 @@ use crate::generated::proof as fb;
 
 const WIRE_PROOF_VERSION: u32 = 10;
 
-pub fn serialize_proof<'a, F: TowerField>(
-    fbb: &mut FlatBufferBuilder<'a>,
-    proof: &InnerProof<F>,
-) -> flatbuffers::WIPOffset<fb::Proof<'a>> {
-    let trace_root = fbb.create_vector(&proof.trace_root);
-    let h_root = proof.h_root.as_ref().map(|r| fbb.create_vector(r));
-    let zc = serialize_sumcheck(fbb, &proof.zerocheck_proof);
-    let mla = serialize_logup_aux(fbb, &proof.main_logup_aux);
-    let mpe = serialize_point_evaluation(fbb, &proof.main_point_evaluation);
-    let ep = serialize_fold_eval(fbb, &proof.eval_proof);
-
-    let rows: Vec<u64> = proof.chiplet_rows.iter().map(|&r| r as u64).collect();
-    let cr = fbb.create_vector(&rows);
-
-    let czc_offsets: Vec<_> = proof
-        .chiplet_zerocheck_proofs
-        .iter()
-        .map(|p| serialize_sumcheck(fbb, p))
-        .collect();
-    let czc = fbb.create_vector(&czc_offsets);
-
-    let cla_offsets: Vec<_> = proof
-        .chiplet_logup_aux
-        .iter()
-        .map(|a| serialize_logup_aux(fbb, a))
-        .collect();
-    let cla = fbb.create_vector(&cla_offsets);
-
-    let cpe_offsets: Vec<_> = proof
-        .chiplet_point_evaluations
-        .iter()
-        .map(|p| serialize_point_evaluation(fbb, p))
-        .collect();
-    let cpe = fbb.create_vector(&cpe_offsets);
-
-    let pad_root = proof.pad_root.as_ref().map(|r| fbb.create_vector(r));
-    let outer = proof.outer.as_ref().map(|o| serialize_outer(fbb, o));
-
-    fb::Proof::create(
-        fbb,
-        &fb::ProofArgs {
-            version: WIRE_PROOF_VERSION,
-            trace_root: Some(trace_root),
-            h_root,
-            zerocheck_proof: Some(zc),
-            main_logup_aux: Some(mla),
-            main_point_evaluation: Some(mpe),
-            eval_proof: Some(ep),
-            chiplet_rows: Some(cr),
-            chiplet_zerocheck_proofs: Some(czc),
-            chiplet_logup_aux: Some(cla),
-            chiplet_point_evaluations: Some(cpe),
-            pad_root,
-            outer,
-        },
-    )
+#[derive(Clone, Debug, Default)]
+struct OpeningSizes {
+    columns: usize,
+    values: usize,
+    paths: usize,
 }
 
-fn serialize_outer_opening<'a, F: TowerField>(
-    fbb: &mut FlatBufferBuilder<'a>,
-    opening: &OuterOpening<F>,
-) -> flatbuffers::WIPOffset<fb::OuterOpening<'a>> {
-    let columns = fbb.create_vector(&opening.columns);
-
-    let values: Vec<fb::Block256> = opening.values.iter().map(|f| block_from_field(f)).collect();
-    let values = fbb.create_vector(&values);
-    let multiproof = serialize_multiproof(fbb, &opening.multiproof);
-
-    fb::OuterOpening::create(
-        fbb,
-        &fb::OuterOpeningArgs {
-            columns: Some(columns),
-            values: Some(values),
-            multiproof: Some(multiproof),
-        },
-    )
+/// Bytes `serialize_proof_bytes` writes for each part of proof, with
+/// tables grouping parts, root offset and final padding as framing.
+#[derive(Clone, Debug, Default)]
+pub struct ProofSizes {
+    trace_root: usize,
+    h_root: usize,
+    zerocheck: usize,
+    main_logup_aux: usize,
+    main_point_evaluation: usize,
+    eval_sumcheck: usize,
+    masters: usize,
+    mask_masters: usize,
+    fold_rounds: usize,
+    round_roots: usize,
+    final_layer: usize,
+    opened_leaves: usize,
+    opening_paths: usize,
+    chiplet_rows: usize,
+    chiplet_zerochecks: usize,
+    chiplet_logup_aux: usize,
+    chiplet_point_evaluations: usize,
+    pad_root: usize,
+    claims_root: usize,
+    products: usize,
+    aux_root: usize,
+    data_interleaved: usize,
+    mask_interleaved: usize,
+    linear: usize,
+    quadratic: usize,
+    pad_opening: OpeningSizes,
+    claims_opening: OpeningSizes,
+    aux_opening: OpeningSizes,
+    framing: usize,
 }
 
-fn serialize_multiproof<'a>(
-    fbb: &mut FlatBufferBuilder<'a>,
-    multiproof: &Multiproof,
-) -> flatbuffers::WIPOffset<fb::Multiproof<'a>> {
-    let siblings = fbb.create_vector(&multiproof.siblings);
-    let unreached = fbb.create_vector(&multiproof.unreached);
+impl ProofSizes {
+    /// Returns each part's label and bytes,
+    /// in proof field order, framing last.
+    pub fn parts(&self) -> [(&'static str, usize); 35] {
+        [
+            ("Trace Root", self.trace_root),
+            ("H Root", self.h_root),
+            ("Main ZeroCheck", self.zerocheck),
+            ("Main logUp Aux", self.main_logup_aux),
+            ("Main Point Evaluation", self.main_point_evaluation),
+            ("Eval Sumcheck", self.eval_sumcheck),
+            ("Eval Masters", self.masters),
+            ("Eval Mask Masters", self.mask_masters),
+            ("Eval Fold Rounds", self.fold_rounds),
+            ("Eval Round Roots", self.round_roots),
+            ("Eval Final Layer", self.final_layer),
+            ("Eval Opened Leaves", self.opened_leaves),
+            ("Eval Opening Paths", self.opening_paths),
+            ("Chiplet Heights", self.chiplet_rows),
+            ("Chiplet ZeroChecks", self.chiplet_zerochecks),
+            ("Chiplet logUp Aux", self.chiplet_logup_aux),
+            ("Chiplet Point Evaluations", self.chiplet_point_evaluations),
+            ("PAD Root", self.pad_root),
+            ("Outer Claims Root", self.claims_root),
+            ("Outer Product Levels", self.products),
+            ("Outer AUX Root", self.aux_root),
+            ("Outer Data Interleaved", self.data_interleaved),
+            ("Outer Mask Interleaved", self.mask_interleaved),
+            ("Outer Linear", self.linear),
+            ("Outer Quadratic", self.quadratic),
+            ("Outer PAD Columns", self.pad_opening.columns),
+            ("Outer PAD Values", self.pad_opening.values),
+            ("Outer PAD Paths", self.pad_opening.paths),
+            ("Outer Claims Columns", self.claims_opening.columns),
+            ("Outer Claims Values", self.claims_opening.values),
+            ("Outer Claims Paths", self.claims_opening.paths),
+            ("Outer AUX Columns", self.aux_opening.columns),
+            ("Outer AUX Values", self.aux_opening.values),
+            ("Outer AUX Paths", self.aux_opening.paths),
+            ("Framing", self.framing),
+        ]
+    }
 
-    fb::Multiproof::create(
-        fbb,
-        &fb::MultiproofArgs {
-            siblings: Some(siblings),
-            unreached: Some(unreached),
-        },
-    )
+    pub fn total(&self) -> usize {
+        self.parts().iter().map(|&(_, bytes)| bytes).sum()
+    }
 }
 
-fn serialize_product_level<'a, F: TowerField>(
-    fbb: &mut FlatBufferBuilder<'a>,
-    level: &ProductLevel<F>,
-) -> flatbuffers::WIPOffset<fb::ProductLevel<'a>> {
-    let sums: Vec<fb::Block256> = level.sums.iter().map(|f| block_from_field(f)).collect();
-    let sums = fbb.create_vector(&sums);
-    let sumcheck = serialize_sumcheck(fbb, &level.sumcheck);
+impl fmt::Display for ProofSizes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let total = self.total();
 
-    fb::ProductLevel::create(
-        fbb,
-        &fb::ProductLevelArgs {
-            sums: Some(sums),
-            sumcheck: Some(sumcheck),
-        },
-    )
-}
+        writeln!(
+            f,
+            "Total Proof size: {:.2} KB ({total} bytes)",
+            total as f64 / 1024.0
+        )?;
 
-fn serialize_outer<'a, F: TowerField>(
-    fbb: &mut FlatBufferBuilder<'a>,
-    outer: &OuterProof<F>,
-) -> flatbuffers::WIPOffset<fb::OuterProof<'a>> {
-    let claims_root = fbb.create_vector(&outer.claims_root);
+        for (label, bytes) in self.parts().into_iter().filter(|&(_, bytes)| bytes > 0) {
+            writeln!(f, "  {label:<26}{bytes:>10}")?;
+        }
 
-    let product_offsets: Vec<_> = outer
-        .products
-        .iter()
-        .map(|level| serialize_product_level(fbb, level))
-        .collect();
-
-    let products = fbb.create_vector(&product_offsets);
-    let aux_root = fbb.create_vector(&outer.aux_root);
-
-    let field_vec = |fbb: &mut FlatBufferBuilder<'a>, values: &[F]| {
-        let blocks: Vec<fb::Block256> = values.iter().map(|f| block_from_field(f)).collect();
-
-        fbb.create_vector(&blocks)
-    };
-
-    let data_interleaved = field_vec(fbb, &outer.data_interleaved);
-    let mask_interleaved = field_vec(fbb, &outer.mask_interleaved);
-    let linear = field_vec(fbb, &outer.linear);
-    let quadratic = field_vec(fbb, &outer.quadratic);
-
-    let pad_opening = serialize_outer_opening(fbb, &outer.pad_opening);
-    let claims_opening = serialize_outer_opening(fbb, &outer.claims_opening);
-    let aux_opening = serialize_outer_opening(fbb, &outer.aux_opening);
-
-    fb::OuterProof::create(
-        fbb,
-        &fb::OuterProofArgs {
-            claims_root: Some(claims_root),
-            products: Some(products),
-            aux_root: Some(aux_root),
-            data_interleaved: Some(data_interleaved),
-            mask_interleaved: Some(mask_interleaved),
-            linear: Some(linear),
-            quadratic: Some(quadratic),
-            pad_opening: Some(pad_opening),
-            claims_opening: Some(claims_opening),
-            aux_opening: Some(aux_opening),
-        },
-    )
+        Ok(())
+    }
 }
 
 pub fn serialize_proof_bytes<F: TowerField>(proof: &InnerProof<F>) -> Vec<u8> {
-    let mut fbb = FlatBufferBuilder::with_capacity(512 * 1024);
+    serialize_proof(proof, &mut ProofSizes::default())
+        .finished_data()
+        .to_vec()
+}
 
-    let offset = serialize_proof(&mut fbb, proof);
-    fbb.finish(offset, None);
+/// Returns the bytes each part of `proof` takes on the wire,
+/// counted while encoding it as `serialize_proof_bytes` does.
+pub fn proof_sizes<F: TowerField>(proof: &InnerProof<F>) -> ProofSizes {
+    let mut sizes = ProofSizes::default();
+    serialize_proof(proof, &mut sizes);
 
-    fbb.finished_data().to_vec()
+    sizes
 }
 
 pub fn deserialize_proof<F: TowerField>(bytes: &[u8]) -> Result<InnerProof<F>> {
@@ -286,6 +243,244 @@ pub fn deserialize_proof<F: TowerField>(bytes: &[u8]) -> Result<InnerProof<F>> {
         chiplet_point_evaluations,
         pad_root,
         outer,
+    })
+}
+
+fn serialize_proof<F: TowerField>(
+    proof: &InnerProof<F>,
+    sizes: &mut ProofSizes,
+) -> FlatBufferBuilder<'static> {
+    let mut fbb = FlatBufferBuilder::with_capacity(512 * 1024);
+
+    let trace_root = metered(&mut fbb, &mut sizes.trace_root, |fbb| {
+        fbb.create_vector(&proof.trace_root)
+    });
+
+    let h_root = metered(&mut fbb, &mut sizes.h_root, |fbb| {
+        proof.h_root.as_ref().map(|r| fbb.create_vector(r))
+    });
+
+    let zc = metered(&mut fbb, &mut sizes.zerocheck, |fbb| {
+        serialize_sumcheck(fbb, &proof.zerocheck_proof)
+    });
+
+    let mla = metered(&mut fbb, &mut sizes.main_logup_aux, |fbb| {
+        serialize_logup_aux(fbb, &proof.main_logup_aux)
+    });
+
+    let mpe = metered(&mut fbb, &mut sizes.main_point_evaluation, |fbb| {
+        serialize_point_evaluation(fbb, &proof.main_point_evaluation)
+    });
+
+    let ep = serialize_fold_eval(&mut fbb, &proof.eval_proof, sizes);
+
+    let cr = metered(&mut fbb, &mut sizes.chiplet_rows, |fbb| {
+        fbb.create_vector_from_iter(proof.chiplet_rows.iter().map(|&r| r as u64))
+    });
+
+    let czc = metered(&mut fbb, &mut sizes.chiplet_zerochecks, |fbb| {
+        let offsets: Vec<_> = proof
+            .chiplet_zerocheck_proofs
+            .iter()
+            .map(|p| serialize_sumcheck(fbb, p))
+            .collect();
+
+        fbb.create_vector(&offsets)
+    });
+
+    let cla = metered(&mut fbb, &mut sizes.chiplet_logup_aux, |fbb| {
+        let offsets: Vec<_> = proof
+            .chiplet_logup_aux
+            .iter()
+            .map(|a| serialize_logup_aux(fbb, a))
+            .collect();
+
+        fbb.create_vector(&offsets)
+    });
+
+    let cpe = metered(&mut fbb, &mut sizes.chiplet_point_evaluations, |fbb| {
+        let offsets: Vec<_> = proof
+            .chiplet_point_evaluations
+            .iter()
+            .map(|p| serialize_point_evaluation(fbb, p))
+            .collect();
+
+        fbb.create_vector(&offsets)
+    });
+
+    let pad_root = metered(&mut fbb, &mut sizes.pad_root, |fbb| {
+        proof.pad_root.as_ref().map(|r| fbb.create_vector(r))
+    });
+
+    let outer = proof
+        .outer
+        .as_ref()
+        .map(|o| serialize_outer(&mut fbb, o, sizes));
+
+    metered(&mut fbb, &mut sizes.framing, |fbb| {
+        let root = fb::Proof::create(
+            fbb,
+            &fb::ProofArgs {
+                version: WIRE_PROOF_VERSION,
+                trace_root: Some(trace_root),
+                h_root,
+                zerocheck_proof: Some(zc),
+                main_logup_aux: Some(mla),
+                main_point_evaluation: Some(mpe),
+                eval_proof: Some(ep),
+                chiplet_rows: Some(cr),
+                chiplet_zerocheck_proofs: Some(czc),
+                chiplet_logup_aux: Some(cla),
+                chiplet_point_evaluations: Some(cpe),
+                pad_root,
+                outer,
+            },
+        );
+
+        fbb.finish(root, None);
+    });
+
+    fbb
+}
+
+fn serialize_outer_opening<'a, F: TowerField>(
+    fbb: &mut FlatBufferBuilder<'a>,
+    opening: &OuterOpening<F>,
+    sizes: &mut OpeningSizes,
+    framing: &mut usize,
+) -> flatbuffers::WIPOffset<fb::OuterOpening<'a>> {
+    let columns = metered(fbb, &mut sizes.columns, |fbb| {
+        fbb.create_vector(&opening.columns)
+    });
+
+    let values = metered(fbb, &mut sizes.values, |fbb| {
+        serialize_field_vec(fbb, &opening.values)
+    });
+
+    let multiproof = metered(fbb, &mut sizes.paths, |fbb| {
+        serialize_multiproof(fbb, &opening.multiproof)
+    });
+
+    metered(fbb, framing, |fbb| {
+        fb::OuterOpening::create(
+            fbb,
+            &fb::OuterOpeningArgs {
+                columns: Some(columns),
+                values: Some(values),
+                multiproof: Some(multiproof),
+            },
+        )
+    })
+}
+
+fn serialize_multiproof<'a>(
+    fbb: &mut FlatBufferBuilder<'a>,
+    multiproof: &Multiproof,
+) -> flatbuffers::WIPOffset<fb::Multiproof<'a>> {
+    let siblings = fbb.create_vector(&multiproof.siblings);
+    let unreached = fbb.create_vector(&multiproof.unreached);
+
+    fb::Multiproof::create(
+        fbb,
+        &fb::MultiproofArgs {
+            siblings: Some(siblings),
+            unreached: Some(unreached),
+        },
+    )
+}
+
+fn serialize_product_level<'a, F: TowerField>(
+    fbb: &mut FlatBufferBuilder<'a>,
+    level: &ProductLevel<F>,
+) -> flatbuffers::WIPOffset<fb::ProductLevel<'a>> {
+    let sums = serialize_field_vec(fbb, &level.sums);
+    let sumcheck = serialize_sumcheck(fbb, &level.sumcheck);
+
+    fb::ProductLevel::create(
+        fbb,
+        &fb::ProductLevelArgs {
+            sums: Some(sums),
+            sumcheck: Some(sumcheck),
+        },
+    )
+}
+
+fn serialize_outer<'a, F: TowerField>(
+    fbb: &mut FlatBufferBuilder<'a>,
+    outer: &OuterProof<F>,
+    sizes: &mut ProofSizes,
+) -> flatbuffers::WIPOffset<fb::OuterProof<'a>> {
+    let claims_root = metered(fbb, &mut sizes.claims_root, |fbb| {
+        fbb.create_vector(&outer.claims_root)
+    });
+
+    let products = metered(fbb, &mut sizes.products, |fbb| {
+        let offsets: Vec<_> = outer
+            .products
+            .iter()
+            .map(|level| serialize_product_level(fbb, level))
+            .collect();
+
+        fbb.create_vector(&offsets)
+    });
+
+    let aux_root = metered(fbb, &mut sizes.aux_root, |fbb| {
+        fbb.create_vector(&outer.aux_root)
+    });
+
+    let data_interleaved = metered(fbb, &mut sizes.data_interleaved, |fbb| {
+        serialize_field_vec(fbb, &outer.data_interleaved)
+    });
+
+    let mask_interleaved = metered(fbb, &mut sizes.mask_interleaved, |fbb| {
+        serialize_field_vec(fbb, &outer.mask_interleaved)
+    });
+
+    let linear = metered(fbb, &mut sizes.linear, |fbb| {
+        serialize_field_vec(fbb, &outer.linear)
+    });
+
+    let quadratic = metered(fbb, &mut sizes.quadratic, |fbb| {
+        serialize_field_vec(fbb, &outer.quadratic)
+    });
+
+    let pad_opening = serialize_outer_opening(
+        fbb,
+        &outer.pad_opening,
+        &mut sizes.pad_opening,
+        &mut sizes.framing,
+    );
+
+    let claims_opening = serialize_outer_opening(
+        fbb,
+        &outer.claims_opening,
+        &mut sizes.claims_opening,
+        &mut sizes.framing,
+    );
+
+    let aux_opening = serialize_outer_opening(
+        fbb,
+        &outer.aux_opening,
+        &mut sizes.aux_opening,
+        &mut sizes.framing,
+    );
+
+    metered(fbb, &mut sizes.framing, |fbb| {
+        fb::OuterProof::create(
+            fbb,
+            &fb::OuterProofArgs {
+                claims_root: Some(claims_root),
+                products: Some(products),
+                aux_root: Some(aux_root),
+                data_interleaved: Some(data_interleaved),
+                mask_interleaved: Some(mask_interleaved),
+                linear: Some(linear),
+                quadratic: Some(quadratic),
+                pad_opening: Some(pad_opening),
+                claims_opening: Some(claims_opening),
+                aux_opening: Some(aux_opening),
+            },
+        )
     })
 }
 
@@ -408,13 +603,12 @@ fn serialize_univariate<'a, F: TowerField>(
     fbb: &mut FlatBufferBuilder<'a>,
     poly: &UnivariatePoly<F>,
 ) -> flatbuffers::WIPOffset<fb::UnivariatePoly<'a>> {
-    let coeffs: Vec<fb::Block256> = poly.evals.iter().map(|c| block_from_field(c)).collect();
-    let vec = fbb.create_vector(&coeffs);
+    let coefficients = serialize_field_vec(fbb, &poly.evals);
 
     fb::UnivariatePoly::create(
         fbb,
         &fb::UnivariatePolyArgs {
-            coefficients: Some(vec),
+            coefficients: Some(coefficients),
         },
     )
 }
@@ -428,11 +622,10 @@ fn serialize_sumcheck<'a, F: TowerField>(
         .iter()
         .map(|rp| serialize_univariate(fbb, rp))
         .collect();
+
     let rounds = fbb.create_vector(&round_offsets);
     let eval = block_from_field(&proof.claimed_evaluation);
-
-    let skip_values: Vec<fb::Block256> = proof.skip.iter().map(block_from_field).collect();
-    let skip = fbb.create_vector(&skip_values);
+    let skip = serialize_field_vec(fbb, &proof.skip);
 
     fb::SumcheckProof::create(
         fbb,
@@ -447,70 +640,93 @@ fn serialize_sumcheck<'a, F: TowerField>(
 fn serialize_tree_opening<'a>(
     fbb: &mut FlatBufferBuilder<'a>,
     opening: &TreeOpening,
+    sizes: &mut ProofSizes,
 ) -> flatbuffers::WIPOffset<fb::TreeOpening<'a>> {
-    let leaves = fbb.create_vector(&opening.leaves);
-    let multiproof = serialize_multiproof(fbb, &opening.multiproof);
+    let leaves = metered(fbb, &mut sizes.opened_leaves, |fbb| {
+        fbb.create_vector(&opening.leaves)
+    });
 
-    fb::TreeOpening::create(
-        fbb,
-        &fb::TreeOpeningArgs {
-            leaves: Some(leaves),
-            multiproof: Some(multiproof),
-        },
-    )
+    let multiproof = metered(fbb, &mut sizes.opening_paths, |fbb| {
+        serialize_multiproof(fbb, &opening.multiproof)
+    });
+
+    metered(fbb, &mut sizes.framing, |fbb| {
+        fb::TreeOpening::create(
+            fbb,
+            &fb::TreeOpeningArgs {
+                leaves: Some(leaves),
+                multiproof: Some(multiproof),
+            },
+        )
+    })
 }
 
 fn serialize_fold_eval<'a, F: TowerField>(
     fbb: &mut FlatBufferBuilder<'a>,
     proof: &FoldEvalProof<F>,
+    sizes: &mut ProofSizes,
 ) -> flatbuffers::WIPOffset<fb::FoldEvalProof<'a>> {
-    let sc = serialize_sumcheck(fbb, &proof.sumcheck_proof);
-    let masters = serialize_field_vec(fbb, &proof.masters);
-    let mask_masters = serialize_field_vec(fbb, &proof.mask_masters);
-    let fold_rounds = serialize_field_vec(fbb, &proof.fold_rounds);
-    let round_roots = fbb.create_vector(&proof.round_roots);
-    let final_layer = serialize_field_vec(fbb, &proof.final_layer);
+    let sc = metered(fbb, &mut sizes.eval_sumcheck, |fbb| {
+        serialize_sumcheck(fbb, &proof.sumcheck_proof)
+    });
+
+    let masters = metered(fbb, &mut sizes.masters, |fbb| {
+        serialize_field_vec(fbb, &proof.masters)
+    });
+
+    let mask_masters = metered(fbb, &mut sizes.mask_masters, |fbb| {
+        serialize_field_vec(fbb, &proof.mask_masters)
+    });
+
+    let fold_rounds = metered(fbb, &mut sizes.fold_rounds, |fbb| {
+        serialize_field_vec(fbb, &proof.fold_rounds)
+    });
+
+    let round_roots = metered(fbb, &mut sizes.round_roots, |fbb| {
+        fbb.create_vector(&proof.round_roots)
+    });
+
+    let final_layer = metered(fbb, &mut sizes.final_layer, |fbb| {
+        serialize_field_vec(fbb, &proof.final_layer)
+    });
 
     let opening_offsets: Vec<_> = proof
         .openings
         .iter()
-        .map(|o| serialize_tree_opening(fbb, o))
+        .map(|o| serialize_tree_opening(fbb, o, sizes))
         .collect();
 
-    let openings = fbb.create_vector(&opening_offsets);
+    metered(fbb, &mut sizes.framing, |fbb| {
+        let openings = fbb.create_vector(&opening_offsets);
 
-    fb::FoldEvalProof::create(
-        fbb,
-        &fb::FoldEvalProofArgs {
-            sumcheck_proof: Some(sc),
-            masters: Some(masters),
-            mask_masters: Some(mask_masters),
-            fold_rounds: Some(fold_rounds),
-            round_roots: Some(round_roots),
-            final_layer: Some(final_layer),
-            openings: Some(openings),
-        },
-    )
+        fb::FoldEvalProof::create(
+            fbb,
+            &fb::FoldEvalProofArgs {
+                sumcheck_proof: Some(sc),
+                masters: Some(masters),
+                mask_masters: Some(mask_masters),
+                fold_rounds: Some(fold_rounds),
+                round_roots: Some(round_roots),
+                final_layer: Some(final_layer),
+                openings: Some(openings),
+            },
+        )
+    })
 }
 
 fn serialize_field_vec<'a, F: TowerField>(
     fbb: &mut FlatBufferBuilder<'a>,
     values: &[F],
 ) -> flatbuffers::WIPOffset<flatbuffers::Vector<'a, fb::Block256>> {
-    let blocks: Vec<fb::Block256> = values.iter().map(block_from_field).collect();
-
-    fbb.create_vector(&blocks)
+    fbb.create_vector_from_iter(values.iter().map(block_from_field))
 }
 
 fn serialize_point_evaluation<'a, F: TowerField>(
     fbb: &mut FlatBufferBuilder<'a>,
     (point, vals): &(Vec<F>, Vec<F>),
 ) -> flatbuffers::WIPOffset<fb::PointEvaluation<'a>> {
-    let pt: Vec<fb::Block256> = point.iter().map(|f| block_from_field(f)).collect();
-    let pt_vec = fbb.create_vector(&pt);
-
-    let cv: Vec<fb::Block256> = vals.iter().map(|f| block_from_field(f)).collect();
-    let cv_vec = fbb.create_vector(&cv);
+    let pt_vec = serialize_field_vec(fbb, point);
+    let cv_vec = serialize_field_vec(fbb, vals);
 
     fb::PointEvaluation::create(
         fbb,
@@ -525,17 +741,8 @@ fn serialize_logup_aux<'a, F: TowerField>(
     fbb: &mut FlatBufferBuilder<'a>,
     aux: &LogUpAux<F>,
 ) -> flatbuffers::WIPOffset<fb::LogUpAux<'a>> {
-    let hv: Vec<fb::Block256> = aux.h_evals.iter().map(|f| block_from_field(f)).collect();
-
-    let h_evals = fbb.create_vector(&hv);
-
-    let cv: Vec<fb::Block256> = aux
-        .claimed_sums
-        .iter()
-        .map(|f| block_from_field(f))
-        .collect();
-
-    let claimed_sums = fbb.create_vector(&cv);
+    let h_evals = serialize_field_vec(fbb, &aux.h_evals);
+    let claimed_sums = serialize_field_vec(fbb, &aux.claimed_sums);
 
     fb::LogUpAux::create(
         fbb,
@@ -651,6 +858,19 @@ fn deserialize_logup_aux<F: TowerField>(fb: fb::LogUpAux<'_>) -> Result<LogUpAux
         h_evals: deserialize_field_vec(fb.h_evals())?,
         claimed_sums: deserialize_field_vec(fb.claimed_sums())?,
     })
+}
+
+fn metered<'a, T>(
+    fbb: &mut FlatBufferBuilder<'a>,
+    bytes: &mut usize,
+    write: impl FnOnce(&mut FlatBufferBuilder<'a>) -> T,
+) -> T {
+    let start = fbb.unfinished_data().len();
+    let written = write(fbb);
+
+    *bytes += fbb.unfinished_data().len() - start;
+
+    written
 }
 
 #[cfg(test)]

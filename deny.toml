@@ -3,13 +3,6 @@ all-features = true
 
 [advisories]
 yanked = "deny"
-ignore = [
-    # bincode 2.x, used only by hekate dev-examples
-    # for proof-size measurement. Upstream ceased
-    # development after a doxxing incident;
-    # no CVE, no upgrade path.
-    { id = "RUSTSEC-2025-0141", reason = "dev-only proof-size example; upstream archived, no security vulnerability" },
-]
 
 [licenses]
 allow = [
