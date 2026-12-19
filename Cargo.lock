@@ -841,7 +841,6 @@ dependencies = [
  "hekate-testkit",
  "hekate-verifier",
  "once_cell",
- "rayon",
  "subtle",
  "zeroize",
 ]
@@ -938,16 +937,13 @@ name = "hekate-rsa"
 version = "0.6.0"
 dependencies = [
  "hekate-core",
- "hekate-crypto",
  "hekate-gadgets",
  "hekate-math",
  "hekate-program",
- "hekate-prover-sys",
  "hekate-scribble",
  "hekate-sdk",
  "hekate-sha2",
- "hekate-verifier",
- "zeroize",
+ "hekate-testkit",
 ]
 
 [[package]]

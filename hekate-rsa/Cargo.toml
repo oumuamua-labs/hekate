@@ -22,22 +22,18 @@ std = [
     "hekate-program/std",
     "hekate-math/std",
     "hekate-gadgets/std",
-    "hekate-sha2/std",
 ]
 parallel = ["hekate-gadgets/parallel"]
-blake3 = ["hekate-core/blake3", "hekate-gadgets/blake3", "hekate-sha2/blake3"]
+blake3 = ["hekate-core/blake3", "hekate-gadgets/blake3"]
 
 [dependencies]
 hekate-math = { workspace = true }
 hekate-core = { workspace = true }
 hekate-program = { workspace = true }
 hekate-gadgets = { workspace = true }
-hekate-sha2 = { workspace = true }
-zeroize = { workspace = true }
 
 [dev-dependencies]
-hekate-crypto = { workspace = true, features = ["std", "blake3"] }
-hekate-verifier = { workspace = true, features = ["std", "blake3"] }
 hekate-sdk = { workspace = true, features = ["std", "blake3"] }
-hekate-prover-sys = { workspace = true, features = ["blake3", "public"] }
 hekate-scribble = { workspace = true, features = ["parallel"] }
+hekate-sha2 = { workspace = true, features = ["std", "blake3"] }
+hekate-testkit = { workspace = true, features = ["blake3", "public"] }
