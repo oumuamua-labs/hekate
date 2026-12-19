@@ -17,7 +17,7 @@ use hekate_scribble::{MutationKind, ScribbleConfig, assert_all_caught_all_target
 use hekate_sdk::preflight;
 use hekate_sha2::sha256::feed_forward_carries;
 use hekate_sha2::{
-    BLOCK_WORDS, CpuSha256Block, IV, ROUNDS, STATE_WORDS, Sha256Call, Sha256Chiplet, digest_bytes,
+    BLOCK_WORDS, IV, ROUNDS, STATE_WORDS, Sha256Call, Sha256Chiplet, Sha256Request, digest_bytes,
     pad_message, sha256_words,
 };
 use hekate_verifier::HekateVerifier;
@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 type F = Block256;
 type H = DefaultHasher;
 
-const CPU_ACTIVE: usize = CpuSha256Block::COLUMNS;
+const CPU_ACTIVE: usize = Sha256Request::COLUMNS;
 const CPU_CHAIN: usize = CPU_ACTIVE + 1;
 
 const TWO_BLOCK_MSG: &[u8] = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
@@ -42,14 +42,14 @@ const UNBALANCED: [Result<(), Rejection>; 2] = [
 struct Statement {
     program: CircuitProgram<F>,
     sha: Sha256Chiplet<F>,
-    block: CpuSha256Block,
+    block: Sha256Request,
     cpu_rows: usize,
     blocks: Zeroizing<Vec<[u32; BLOCK_WORDS]>>,
     digest: [u32; STATE_WORDS],
 }
 
 fn cpu_layout() -> Vec<ColumnType> {
-    let mut layout = CpuSha256Block::layout().to_vec();
+    let mut layout = Sha256Request::layout().to_vec();
     layout.push(ColumnType::Bit);
     layout.push(ColumnType::Bit);
 
@@ -77,7 +77,7 @@ fn build(msg: &[u8], rounds_per_row: usize) -> Statement {
 
     let mut cx = Circuit::<F>::new("Sha256Cpu", cpu_rows).unwrap();
 
-    let block = CpuSha256Block::declare(&mut cx, 0);
+    let block = Sha256Request::declare(&mut cx, 0);
     let active = cx.column(ColumnType::Bit);
     let chain = cx.column(ColumnType::Bit);
 
@@ -355,7 +355,7 @@ fn two_call_verdicts(
 
     let mut cx = Circuit::<F>::new("Sha256TwoCalls", cpu_rows).unwrap();
 
-    let block = CpuSha256Block::declare(&mut cx, 0);
+    let block = Sha256Request::declare(&mut cx, 0);
 
     let active = cx.column(ColumnType::Bit);
 
@@ -374,7 +374,7 @@ fn two_call_verdicts(
 
     let program = cx.compile().unwrap();
 
-    let mut layout = CpuSha256Block::layout().to_vec();
+    let mut layout = Sha256Request::layout().to_vec();
     layout.push(ColumnType::Bit);
 
     let mut tb = TraceBuilder::new(&layout, cpu_rows.trailing_zeros() as usize).unwrap();
@@ -386,11 +386,11 @@ fn two_call_verdicts(
         let h_out = hekate_sha2::feed_forward(&call.h_in, &state_out);
 
         let groups: [(usize, &[u32]); 5] = [
-            (CpuSha256Block::H_IN, &call.h_in),
-            (CpuSha256Block::MSG, &call.block),
-            (CpuSha256Block::STATE_OUT, &state_out),
-            (CpuSha256Block::CARRY, &carries),
-            (CpuSha256Block::H_OUT, &h_out),
+            (Sha256Request::H_IN, &call.h_in),
+            (Sha256Request::MSG, &call.block),
+            (Sha256Request::STATE_OUT, &state_out),
+            (Sha256Request::CARRY, &carries),
+            (Sha256Request::H_OUT, &h_out),
         ];
 
         for (offset, words) in groups {
@@ -399,7 +399,7 @@ fn two_call_verdicts(
             }
         }
 
-        tb.set_bit(CpuSha256Block::COLUMNS, row, Bit::ONE).unwrap();
+        tb.set_bit(Sha256Request::COLUMNS, row, Bit::ONE).unwrap();
     }
 
     let instance = ProgramInstance::new(cpu_rows, vec![]);
@@ -512,9 +512,9 @@ fn forged_state_out_fails_only_at_chiplet_pin() {
     let mut chiplet = chiplet_trace(&st);
 
     for i in 0..STATE_WORDS {
-        set_b32(&mut cpu, CpuSha256Block::STATE_OUT + i, last, forged[i]);
-        set_b32(&mut cpu, CpuSha256Block::H_OUT + i, last, h_out[i]);
-        set_b32(&mut cpu, CpuSha256Block::CARRY + i, last, carries[i]);
+        set_b32(&mut cpu, Sha256Request::STATE_OUT + i, last, forged[i]);
+        set_b32(&mut cpu, Sha256Request::H_OUT + i, last, h_out[i]);
+        set_b32(&mut cpu, Sha256Request::CARRY + i, last, carries[i]);
 
         for row in 0..rows_per_block {
             set_b32(
@@ -579,7 +579,7 @@ fn wrong_digest_rejected() {
     let st = build(b"abc", 1);
     let mut cpu = cpu_trace(&st);
 
-    flip_b32(&mut cpu, CpuSha256Block::H_OUT + 2, 0, 1 << 9);
+    flip_b32(&mut cpu, Sha256Request::H_OUT + 2, 0, 1 << 9);
 
     assert_rejected(&st, cpu, chiplet_trace(&st));
 }

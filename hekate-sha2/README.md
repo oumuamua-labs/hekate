@@ -10,7 +10,7 @@
 SHA-256 in zero knowledge for [Hekate](https://oumuamua.dev/hekate), the Rust zero-knowledge proof engine. A chiplet
 proves the 64 rounds of the compression function, FIPS 180-4 §6.2.2, at 1, 2, 4, 8 or 16 rounds per row. Padding
 and chaining belong to the host program: `pad_message` pads in host code, your host table chains the blocks, and
-`CpuSha256Block` applies the feed-forward add `h_out = h_in + state_out` there.
+`Sha256Request` applies the feed-forward add `h_out = h_in + state_out` there.
 
 ## ⚠️ Security Warning
 
@@ -30,11 +30,11 @@ use hekate_core::trace::ColumnType;
 use hekate_math::{Block256, TowerField};
 use hekate_program::FixedShape;
 use hekate_program::circuit::{Circuit, CircuitProgram};
-use hekate_sha2::{CpuSha256Block, IV, ROUNDS, STATE_WORDS, Sha256Chiplet, pad_message};
+use hekate_sha2::{Sha256Request, IV, ROUNDS, STATE_WORDS, Sha256Chiplet, pad_message};
 
 type F = Block256;
 
-fn sha256(message: &[u8]) -> errors::Result<(CircuitProgram<F>, CpuSha256Block, Sha256Chiplet<F>)> {
+fn sha256(message: &[u8]) -> errors::Result<(CircuitProgram<F>, Sha256Request, Sha256Chiplet<F>)> {
     let blocks = pad_message(message).len();
 
     // 64 rounds at 4 per row: 16 chiplet rows per block
@@ -50,7 +50,7 @@ fn sha256(message: &[u8]) -> errors::Result<(CircuitProgram<F>, CpuSha256Block, 
     let mut cx = Circuit::<F>::new("Host", blocks.next_power_of_two().max(2))?;
 
     // The host columns of one compression, from h_in to h_out, from column 0
-    let block = CpuSha256Block::declare(&mut cx, 0);
+    let block = Sha256Request::declare(&mut cx, 0);
 
     let active = cx.column(ColumnType::Bit);
     let chain = cx.column(ColumnType::Bit);

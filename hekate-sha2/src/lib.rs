@@ -5,7 +5,7 @@
 //! SHA-256 compression chiplet for Hekate, the Rust zero-knowledge proof engine.
 //!
 //! [`Sha256Chiplet`] proves the 64 rounds of FIPS 180-4 §6.2.2
-//! at 1, 2, 4, 8 or 16 rounds per row. [`CpuSha256Block`] places
+//! at 1, 2, 4, 8 or 16 rounds per row. [`Sha256Request`] places
 //! the host's side in the caller's table: the request and the
 //! feed-forward add. [`pad_message`] splits a message into padded
 //! blocks, and [`compress`] computes one compression natively.
@@ -21,11 +21,11 @@ extern crate alloc;
 use alloc::vec::Vec;
 use zeroize::Zeroizing;
 
-pub mod cpu;
+pub mod request;
 pub mod sha256;
 pub mod trace;
 
-pub use cpu::CpuSha256Block;
+pub use request::Sha256Request;
 pub use sha256::{Sha256Chiplet, Sha256Layout};
 pub use trace::Sha256Call;
 

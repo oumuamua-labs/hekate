@@ -14,10 +14,10 @@ use crate::sha256::{Word, constrain_feed_forward, feed_forward_carries, word_bit
 use crate::trace::Sha256Call;
 use crate::{BLOCK_WORDS, STATE_WORDS, Sha256Chiplet};
 
-/// One compression request on the CPU table: `h_in`, the
+/// One compression request on the host table: `h_in`, the
 /// block, the chiplet's `state_out`, the feed-forward carries
 /// and `h_out`, in that physical order from `phys_base`.
-pub struct CpuSha256Block {
+pub struct Sha256Request {
     pub h_in: Packed,
     pub h_in_words: ColRange,
     pub msg: ColRange,
@@ -30,7 +30,7 @@ pub struct CpuSha256Block {
     phys_base: usize,
 }
 
-impl CpuSha256Block {
+impl Sha256Request {
     pub const COLUMNS: usize = 4 * STATE_WORDS + BLOCK_WORDS;
 
     pub const H_IN: usize = 0;
@@ -68,9 +68,9 @@ impl CpuSha256Block {
         }
     }
 
-    /// Wires the requester half of `sha256_rounds` and emits
-    /// `h_out = h_in + state_out` ungated: every host row
-    /// must satisfy it, padding rows by staying zero.
+    /// Wires the requester half of `sha256_rounds`, pins `msg` to zero
+    /// where `selector` is 0, and emits `h_out = h_in + state_out`
+    /// ungated, which every host row meets, padding rows by staying zero.
     pub fn connect<F: TowerField + HardwareField>(
         &self,
         cx: &mut Circuit<F>,
@@ -86,6 +86,11 @@ impl CpuSha256Block {
         cx.call(&Sha256Chiplet::<F>::service(), &values, selector)?;
 
         let cs = cx.cs();
+        let idle = cs.one() + cs.col(selector.index());
+
+        for col in self.msg.iter() {
+            cs.assert_zero_when(idle, cs.col(col.index()));
+        }
 
         constrain_feed_forward(
             cs,
@@ -98,8 +103,9 @@ impl CpuSha256Block {
         Ok(())
     }
 
-    /// `call` must be the chiplet trace's call for this row;
-    /// the bus key spans `h_in`, the block and `state_out`.
+    /// Writes `call` into the row that requests it, `msg` included,
+    /// since the bus key spans `h_in`, the block and `state_out`.
+    /// `call` must be the chiplet trace's call for that row.
     ///
     /// # Errors
     /// `row` outside the trace or a column type mismatch.
@@ -109,13 +115,45 @@ impl CpuSha256Block {
         row: usize,
         call: &Sha256Call,
     ) -> errors::Result<()> {
+        self.fill(tb, row, call, &call.block)
+    }
+
+    /// Writes `call` into a row of its span past the request row,
+    /// every word but `msg`, which `connect` pins to zero there.
+    ///
+    /// # Errors
+    /// `row` outside the trace or a column type mismatch.
+    pub fn write_held(
+        &self,
+        tb: &mut TraceBuilder,
+        row: usize,
+        call: &Sha256Call,
+    ) -> errors::Result<()> {
+        self.fill(tb, row, call, &[])
+    }
+
+    fn words<'a, F: TowerField>(
+        &self,
+        cs: &'a ConstraintSystem<F>,
+        group: &Packed,
+    ) -> [Word<'a, F>; STATE_WORDS] {
+        array::from_fn(|i| word_bits(cs, group.bits(i)))
+    }
+
+    fn fill(
+        &self,
+        tb: &mut TraceBuilder,
+        row: usize,
+        call: &Sha256Call,
+        msg: &[u32],
+    ) -> errors::Result<()> {
         let state_out = call.state_out();
         let h_out = crate::feed_forward(&call.h_in, &state_out);
         let carries = feed_forward_carries(&call.h_in, &state_out);
 
         let groups = [
             (Self::H_IN, &call.h_in[..]),
-            (Self::MSG, &call.block[..]),
+            (Self::MSG, msg),
             (Self::STATE_OUT, &state_out[..]),
             (Self::CARRY, &carries[..]),
             (Self::H_OUT, &h_out[..]),
@@ -128,13 +166,5 @@ impl CpuSha256Block {
         }
 
         Ok(())
-    }
-
-    fn words<'a, F: TowerField>(
-        &self,
-        cs: &'a ConstraintSystem<F>,
-        group: &Packed,
-    ) -> [Word<'a, F>; STATE_WORDS] {
-        array::from_fn(|i| word_bits(cs, group.bits(i)))
     }
 }
