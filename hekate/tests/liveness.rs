@@ -6,7 +6,8 @@ use hekate::math::Block256;
 use hekate_aes::{Aes128Chiplet, Aes256Chiplet};
 use hekate_core::config::Config;
 use hekate_core::errors;
-use hekate_gadgets::{IntArithmeticChiplet, ModexpChiplet, RamChiplet, RomChiplet};
+use hekate_gadgets::chiplets::modmul::{PALLAS_P, PALLAS_Q, RSA_2048, RSA_3072, RSA_4096};
+use hekate_gadgets::{IntArithmeticChiplet, ModmulChiplet, ModmulParams, RamChiplet, RomChiplet};
 use hekate_keccak::KeccakChiplet;
 use hekate_pqc::mldsa::{MlDsaChiplet, MlDsaParams};
 use hekate_pqc::mlkem::{MlKemCall, MlKemChiplet, MlKemParams};
@@ -16,6 +17,8 @@ use hekate_program::fold_pool::FoldPool;
 use hekate_program::outer::{OuterStatement, TableShape, table_plan};
 use hekate_program::permutation::bus_groups;
 use hekate_program::{Air, FixedColumn};
+use hekate_rsa::verifier;
+use hekate_rsa::{RsaParams, RsaVerifier};
 use hekate_sha2::Sha256Chiplet;
 
 const NUM_ROWS: usize = 256;
@@ -78,10 +81,14 @@ fn shipped_tables() -> Vec<Snapshot> {
                 .and_then(|c| c.def())
                 .map(|d| vec![d]),
         ),
-        (
-            "ModexpChiplet",
-            ModexpChiplet::new().and_then(|c| c.def()).map(|d| vec![d]),
-        ),
+        ("ModmulRsa2048", modmul(RSA_2048)),
+        ("ModmulRsa3072", modmul(RSA_3072)),
+        ("ModmulRsa4096", modmul(RSA_4096)),
+        ("ModmulPallasP", modmul(PALLAS_P)),
+        ("ModmulPallasQ", modmul(PALLAS_Q)),
+        ("Rsa2048", rsa(verifier::RSA_2048)),
+        ("Rsa3072", rsa(verifier::RSA_3072)),
+        ("Rsa4096", rsa(verifier::RSA_4096)),
         ("ML-DSA-44", dsa(MlDsaParams::ML_DSA_44)),
         ("ML-DSA-65", dsa(MlDsaParams::ML_DSA_65)),
         ("ML-DSA-87", dsa(MlDsaParams::ML_DSA_87)),
@@ -97,6 +104,14 @@ fn dsa(params: MlDsaParams) -> errors::Result<Vec<ChipletDef<F>>> {
 
 fn kem(params: MlKemParams) -> errors::Result<Vec<ChipletDef<F>>> {
     MlKemChiplet::<F>::new(params, &KEM_CALLS)?.defs()
+}
+
+fn modmul(params: ModmulParams) -> errors::Result<Vec<ChipletDef<F>>> {
+    Ok(vec![ModmulChiplet::new(params, 1)?.def()?])
+}
+
+fn rsa(params: RsaParams) -> errors::Result<Vec<ChipletDef<F>>> {
+    RsaVerifier::new(params, 65537, 1)?.defs()
 }
 
 #[test]
