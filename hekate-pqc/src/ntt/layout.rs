@@ -6,8 +6,8 @@ use alloc::vec::Vec;
 use hekate_core::errors::{Error, Result};
 use hekate_core::trace::ColumnType;
 use hekate_gadgets::atoms::int_arith::{
-    ModAddLayout, ModReductionLayout, SchoolbookMulLayout, mod_add_scratch_count,
-    mod_reduction_scratch_count, schoolbook_mul_layout,
+    ModAddLayout, ModReductionLayout, SchoolbookMulLayout, mod_reduction_scratch_count,
+    schoolbook_mul_layout,
 };
 use hekate_math::{HardwareField, TowerField};
 use hekate_program::circuit::{Circuit, Col, ColRange};
@@ -90,10 +90,10 @@ impl NttLayout {
         q: u32,
         bit_width: usize,
         registers: usize,
-    ) -> Self {
+    ) -> Result<Self> {
+        let add = ModAddLayout::new(bit_width, &[q])?;
         let mul = schoolbook_mul_layout(bit_width, bit_width);
         let red = mod_reduction_scratch_count(bit_width, mul.product_width, q);
-        let add = mod_add_scratch_count(bit_width);
 
         let mut next = 0usize;
 
@@ -155,7 +155,7 @@ impl NttLayout {
         let sel = cx.columns(registers, ColumnType::Bit);
         let selin = cx.columns(registers, ColumnType::Bit);
 
-        Self {
+        Ok(Self {
             bit_width,
             registers,
             a,
@@ -207,7 +207,7 @@ impl NttLayout {
             mul,
             red,
             add,
-        }
+        })
     }
 
     /// Physical column behind `col`.

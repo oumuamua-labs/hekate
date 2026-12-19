@@ -202,7 +202,7 @@ where
 
         let mut cx = Circuit::<F>::new("HighBitsChiplet", num_rows)?;
 
-        let layout = HighBitsLayout::declare(&mut cx, &params);
+        let layout = HighBitsLayout::declare(&mut cx, &params)?;
 
         for (col, shape) in pins(&inputs, params.k(), lanes, &layout) {
             cx.fix(col, shape);

@@ -5,9 +5,7 @@
 use alloc::vec::Vec;
 use hekate_core::errors::{Error, Result};
 use hekate_core::trace::ColumnType;
-use hekate_gadgets::atoms::int_arith::{
-    ModAddLayout, MulConstLayout, mod_add_scratch_count, mul_const_scratch_widths,
-};
+use hekate_gadgets::atoms::int_arith::{ModAddLayout, MulConstLayout, mul_const_scratch_widths};
 use hekate_math::{HardwareField, TowerField};
 use hekate_program::circuit::{Circuit, Col, ColRange};
 
@@ -79,14 +77,14 @@ impl HighBitsLayout {
     pub(crate) fn declare<F: TowerField + HardwareField>(
         cx: &mut Circuit<F>,
         params: &MlDsaParams,
-    ) -> Self {
+    ) -> Result<Self> {
         let m = params.high_bits_range();
         let n = bit_len(m);
         let b = params.w1_bits();
         let r0_width = bit_len(2 * params.gamma2() - 1);
 
+        let add = ModAddLayout::new(n, &[m])?;
         let mul = mul_const_scratch_widths(n, 2 * params.gamma2());
-        let add = mod_add_scratch_count(n);
 
         let mut next = 0usize;
 
@@ -141,7 +139,7 @@ impl HighBitsLayout {
         let labels = cx.columns(LABEL_COLUMNS, ColumnType::B16);
         let flags = cx.columns(FLAG_COLUMNS, ColumnType::Bit);
 
-        Self {
+        Ok(Self {
             n,
             b,
             r0_width,
@@ -184,7 +182,7 @@ impl HighBitsLayout {
             emit: flags.at(3),
             mul,
             add,
-        }
+        })
     }
 
     /// Physical column behind `col`.

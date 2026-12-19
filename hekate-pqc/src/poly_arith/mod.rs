@@ -198,7 +198,7 @@ where
         let copies = steps.iter().any(|s| s.copy.is_some());
 
         let layout =
-            PolyArithLayout::declare(&mut cx, params.q(), params.bit_width(), registers, copies);
+            PolyArithLayout::declare(&mut cx, params.q(), params.bit_width(), registers, copies)?;
 
         for (col, shape) in pins(&steps, &layout, &params.gammas()) {
             cx.fix(col, shape);

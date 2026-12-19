@@ -58,7 +58,7 @@ pub(crate) fn constrain<F: TowerField>(
         cs,
         &r0u,
         &bits(cs, ly.rng_borrow, ly.r0_width - 1),
-        2 * gamma2,
+        &[2 * gamma2],
     );
 
     cs.constrain_named(
@@ -114,7 +114,7 @@ pub(crate) fn constrain<F: TowerField>(
     let w1 = bits(cs, ly.w1, n);
     let w1_add = ModAddExprs::new(cs, &ly.w1_add, &ly.add);
 
-    mod_add(cs, &r1p, &delta, &w1, &w1_add.witness(), m);
+    mod_add(cs, &r1p, &delta, &w1, &w1_add.witness(), &ly.add);
 
     cs.constrain(cs.col(ly.hp.index()) + h * cs.col(ly.hpoly.index()));
     cs.constrain(cs.col(ly.hm.index()) + h * cs.col(ly.pos.index()));
