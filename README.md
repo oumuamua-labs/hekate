@@ -19,30 +19,31 @@ states what an accepted proof certifies, and its main theorem is checked by mach
 
 Learn more: [oumuamua.dev/hekate](https://oumuamua.dev/hekate)
 
-> [!IMPORTANT]  
+> [!IMPORTANT]
 > Hekate's open code is AGPL-3.0; its signed prover ships as free binaries for macOS (Apple Silicon),
 > Linux (ARM64, glibc), iOS (ARM64, device and simulator), and Android (ARM64).
 > Experiments, research, personal projects and products released under the AGPL are free.
 > A commercial license lets you ship closed-source products, or open-source products under a license of your
 > choice, such as MIT or Apache-2.0.
 
-> [!NOTE]  
+> [!NOTE]
 > [`hekate-mobile`](https://github.com/oumuamua-labs/hekate-mobile) compiles a Rust prover into a signed
 > iOS `.xcframework` and Android `.aar` behind a typed Swift / Kotlin API, one `await` per proof, zero ZK
 > terminology across the boundary. Shipping ZK to edge devices? Start there, with the Swift and Kotlin
 > guides at [oumuamua.dev/mobile](https://oumuamua.dev/mobile).
 
-> [!WARNING]  
+> [!WARNING]
 > This workspace is under aggressive development. APIs, ABIs, and cryptographic signatures will break
-> without notice.
+> without notice. Treat it as pre-production software. Every failure we find gets a public postmortem: what broke, how
+> we found it and what fixed it.
 
 ### Hardware Support
 
-| Architecture | Status     | Instructions                          |
-|:-------------|:-----------|:--------------------------------------|
-| aarch64      | Production | PMULL, NEON                           |
-| x86_64       | Fallback   | Software fallback (PCLMULQDQ roadmap) |
-| WASM         | Planned    | Software multiply                     |
+| Architecture | Status     | Instructions        |
+|:-------------|:-----------|:--------------------|
+| aarch64      | Production | PMULL, NEON         |
+| x86_64       | Planned    | PCLMULQDQ (roadmap) |
+| WASM         | Planned    | Software multiply   |
 
 ---
 
@@ -111,11 +112,11 @@ publish and what stays outside the proof.
 | [`hekate-verifier`](https://github.com/oumuamua-labs/hekate/tree/main/hekate-verifier)     | Verifier in pure Rust. Runs no prover code and names the first failing check in a typed `Rejection`.        |
 | [`hekate-sdk`](https://github.com/oumuamua-labs/hekate/tree/main/hekate-sdk)               | Preflight diagnostics, the proof wire format and the bundle the prover binary reads.                        |
 | [`hekate-prover-sys`](https://github.com/oumuamua-labs/hekate/tree/main/hekate-prover-sys) | Open FFI shim. Links the signed prover cdylib over a stable C ABI; the only crate that can call the prover. |
-| [`hekate-gadgets`](https://github.com/oumuamua-labs/hekate/tree/main/hekate-gadgets)       | Base AIR chiplets: 32- and 64-bit integer arithmetic, RAM, ROM and modular exponentiation.                  |
+| [`hekate-gadgets`](https://github.com/oumuamua-labs/hekate/tree/main/hekate-gadgets)       | Base AIR chiplets: 32- and 64-bit integer arithmetic, RAM, ROM and modular multiplication.                  |
 | [`hekate-keccak`](https://github.com/oumuamua-labs/hekate/tree/main/hekate-keccak)         | Keccak-f[1600] chiplet plus SHA-3 / SHAKE. Virtual packing, ~8x memory savings.                             |
 | [`hekate-aes`](https://github.com/oumuamua-labs/hekate/tree/main/hekate-aes)               | AES-128 / AES-256 round-function chiplet (FIPS 197) with an S-box ROM.                                      |
 | [`hekate-sha2`](https://github.com/oumuamua-labs/hekate/tree/main/hekate-sha2)             | SHA-256 compression chiplet (FIPS 180-4). Bit-expanded B32 columns, degree 2, 1-16 rounds per row.          |
-| [`hekate-rsa`](https://github.com/oumuamua-labs/hekate/tree/main/hekate-rsa)               | RSA-2048 PKCS#1 v1.5 signature statements (RFC 8017) over the modexp and SHA-256 chiplets.                  |
+| [`hekate-rsa`](https://github.com/oumuamua-labs/hekate/tree/main/hekate-rsa)               | RSA PKCS#1 v1.5 signature verification (RFC 8017) at 2048 to 4096 bits over the modmul chiplet.             |
 | [`hekate-pqc`](https://github.com/oumuamua-labs/hekate/tree/main/hekate-pqc)               | ML-KEM KeyGen, Encaps and Decaps and ML-DSA verification (FIPS 203 / 204) over NTT, Sampler, Codec tables.  |
 | [`hekate-mobile`](https://github.com/oumuamua-labs/hekate-mobile)                          | Wraps a Rust prover into a signed iOS `.xcframework` / Android `.aar` with a typed Swift / Kotlin API.      |
 | [`hekate-scribble`](https://github.com/oumuamua-labs/hekate/tree/main/hekate-scribble)     | Trace-mutation fuzzer. Tampers a valid trace, panics if your constraints miss the tamper.                   |
@@ -132,8 +133,10 @@ binary you can run with `cargo run --release --example <name>`.
   44 / 65 / 87 levels)
 - [Batched ML-DSA verification](https://github.com/oumuamua-labs/hekate/blob/main/hekate/examples/mldsa_batch.rs)
   (FIPS 204; a batch of signatures under as many keys in one proof)
-- [RSA-2048 PKCS#1 v1.5 verification](https://github.com/oumuamua-labs/hekate/blob/main/hekate/examples/rsa_pkcs1.rs)
-  (RFC 8017, over the modexp and SHA-256 chiplets)
+- [RSA PKCS#1 v1.5 verification](https://github.com/oumuamua-labs/hekate/blob/main/hekate/examples/rsa_pkcs1.rs)
+  (RFC 8017 over the SHA-256 and modmul chiplets; 2048 / 3072 / 4096-bit keys)
+- [Pallas base-field multiplication](https://github.com/oumuamua-labs/hekate/blob/main/hekate/examples/modmul_pallas.rs)
+  (8,192 products of secret operands via `ModmulChiplet`)
 - [ML-KEM sender](https://github.com/oumuamua-labs/hekate/blob/main/hekate/examples/mlkem_sender.rs) (FIPS 203
   Encaps with an AES-256-CTR payload; 512 / 768 / 1024 levels)
 - [ML-KEM receiver](https://github.com/oumuamua-labs/hekate/blob/main/hekate/examples/mlkem_receiver.rs) (FIPS 203
