@@ -5,10 +5,12 @@
 //! Integer arithmetic over binary tower fields as carry and
 //! borrow chains over bit cells. Every bit slice must be a
 //! cell that holds only 0 or 1; no atom asserts booleanity.
-//! A bit expanded from a packed word qualifies; a `Bit`
-//! column read whole does not and needs `assert_boolean`.
+//! Bits expanded from packed words and cells of `Bit` columns
+//! qualify, as the commitment binds both to GF(2). A cell of
+//! a wider column read as a bit needs `assert_boolean`.
 
 use alloc::vec::Vec;
+use hekate_core::errors::{self, Error};
 use hekate_math::TowerField;
 use hekate_program::constraint::builder::{ConstraintSystem, Expr};
 
@@ -70,12 +72,41 @@ pub struct ModAddWitness<'a, 'b, F: TowerField> {
     pub range_borrow: &'b [Expr<'a, F>],
 }
 
-/// Scratch layout for modular addition.
+/// Scratch layout for modular addition, its modulus
+/// checked nonzero and below `2^n` for `n`-bit operands.
 #[derive(Clone, Debug)]
 pub struct ModAddLayout {
     pub carry_width: usize,
     pub borrow_width: usize,
     pub range_borrow_width: usize,
+
+    width: usize,
+    modulus: Vec<u32>,
+}
+
+impl ModAddLayout {
+    /// Sizes `mod_add` on `width`-bit operands under `modulus`, in little-endian 32-bit limbs.
+    ///
+    /// # Errors
+    /// `modulus` is zero or not below `2^width`.
+    pub fn new(width: usize, modulus: &[u32]) -> errors::Result<Self> {
+        let wide = (width..32 * modulus.len()).any(|k| limb_bit(modulus, k) == 1);
+
+        if wide || modulus.iter().all(|&limb| limb == 0) {
+            return Err(Error::Protocol {
+                protocol: "int_arith",
+                message: "mod_add takes nonzero modulus below 2^n for n-bit operands",
+            });
+        }
+
+        Ok(Self {
+            carry_width: width,
+            borrow_width: width,
+            range_borrow_width: width - 1,
+            width,
+            modulus: modulus.to_vec(),
+        })
+    }
 }
 
 /// Majority of `a`, `b`, `c` as `(a + c)(b + c) + c`;
@@ -153,18 +184,24 @@ pub fn sub_borrow_chain<'a, F: TowerField>(
     chain(cs, None, a_bits, b_bits, result_bits, borrow_bits, true);
 }
 
-/// Constrain `value < bound` as the borrow chain of
-/// `(bound - 1) - value`: `borrow_bits` holds the borrows
-/// out of positions `0..n-1`, the last one is the root.
+/// Constrain `value < bound`, `bound` in little-endian 32-bit limbs, as
+/// the borrow chain of `min(bound, 2^n) - 1 - value`: `borrow_bits` holds
+/// the borrows out of positions `0..n-1`, the last one is the root.
+///
+/// # Panics
+/// `bound` is zero, or `borrow_bits.len() != n - 1`.
 pub fn range_check<'a, F: TowerField>(
     cs: &'a ConstraintSystem<F>,
     value_bits: &[Expr<'a, F>],
     borrow_bits: &[Expr<'a, F>],
-    bound: u32,
+    bound: &[u32],
 ) {
     let n = value_bits.len();
 
-    assert!(bound > 0, "range_check: bound must be > 0");
+    assert!(
+        bound.iter().any(|&limb| limb != 0),
+        "range_check: bound must be > 0"
+    );
     assert_eq!(
         borrow_bits.len(),
         n - 1,
@@ -173,11 +210,21 @@ pub fn range_check<'a, F: TowerField>(
         n - 1
     );
 
-    let bound_minus_1 = bound - 1;
+    let vacuous = (n..32 * bound.len()).any(|k| limb_bit(bound, k) == 1);
 
+    let mut below_zero = true;
     let mut borrow_in: Option<Expr<'a, F>> = None;
+
     for (k, &v) in value_bits.iter().enumerate() {
-        let minuend = match bound_minus_1.checked_shr(k as u32).unwrap_or(0) & 1 {
+        let bit = limb_bit(bound, k);
+        let minuend_bit = match vacuous {
+            true => 1,
+            false => bit ^ u32::from(below_zero),
+        };
+
+        below_zero &= bit == 0;
+
+        let minuend = match minuend_bit {
             1 => cs.one(),
             _ => cs.constant(F::ZERO),
         };
@@ -339,7 +386,7 @@ pub fn mod_reduction<'a, F: TowerField>(
 
     cs.constrain(scratch.add_carry_bits[width - 1]);
 
-    range_check(cs, remainder_bits, scratch.range_borrow_bits, modulus);
+    range_check(cs, remainder_bits, scratch.range_borrow_bits, &[modulus]);
 }
 
 /// Compute column layout for schoolbook
@@ -451,23 +498,24 @@ pub fn schoolbook_mul<'a, F: TowerField>(
     }
 }
 
-/// Constrain `result = (a + b) mod modulus` for reduced
-/// operands (`a + b < 2 · modulus`): carries of `a + b`,
-/// borrows of `flag · modulus` off it, `result < modulus`.
+/// Constrain `result = (a + b) mod modulus` for reduced operands,
+/// `a + b < 2 · modulus`, under the modulus of `layout`: carries of
+/// `a + b`, borrows of `flag · modulus` off it, `result < modulus`.
 pub fn mod_add<'a, F: TowerField>(
     cs: &'a ConstraintSystem<F>,
     a_bits: &[Expr<'a, F>],
     b_bits: &[Expr<'a, F>],
     result_bits: &[Expr<'a, F>],
     scratch: &ModAddWitness<'a, '_, F>,
-    modulus: u32,
+    layout: &ModAddLayout,
 ) {
-    let n = a_bits.len();
+    let n = layout.width;
+    let modulus = layout.modulus.as_slice();
 
-    assert_eq!(
-        b_bits.len(),
-        n,
-        "mod_add: b_bits length {} != a_bits length {n}",
+    assert!(
+        a_bits.len() == n && b_bits.len() == n,
+        "mod_add: operand lengths {} and {} != layout width {n}",
+        a_bits.len(),
         b_bits.len()
     );
     assert_eq!(
@@ -505,7 +553,7 @@ pub fn mod_add<'a, F: TowerField>(
             _ => a_bits[k] + b_bits[k] + scratch.carry[k - 1],
         };
 
-        let flag_q = match modulus.checked_shr(k as u32).unwrap_or(0) & 1 {
+        let flag_q = match limb_bit(modulus, k) {
             1 => scratch.flag,
             _ => zero,
         };
@@ -524,15 +572,6 @@ pub fn mod_add<'a, F: TowerField>(
     cs.constrain(scratch.carry[n - 1] + scratch.borrow[n - 1]);
 
     range_check(cs, result_bits, scratch.range_borrow, modulus);
-}
-
-/// Scratch layout of `mod_add` on `operand_width`-bit operands.
-pub fn mod_add_scratch_count(operand_width: usize) -> ModAddLayout {
-    ModAddLayout {
-        carry_width: operand_width,
-        borrow_width: operand_width,
-        range_borrow_width: operand_width - 1,
-    }
 }
 
 /// Constrain bus_col = Σ bit_k · 2^k: F::from(2^k) is
@@ -589,9 +628,6 @@ pub fn naf_digits(constant: u32) -> Vec<NafDigit> {
 pub fn mul_const_scratch_widths(operand_width: usize, constant: u32) -> MulConstLayout {
     let digits = naf_digits(constant);
     let n = operand_width;
-    let max_operand = (1u128 << n) - 1;
-
-    let bits = |value: u128| -> usize { (u128::BITS - value.leading_zeros()) as usize };
 
     if digits.is_empty() {
         return MulConstLayout {
@@ -602,18 +638,18 @@ pub fn mul_const_scratch_widths(operand_width: usize, constant: u32) -> MulConst
         };
     }
 
-    let mut partial: i128 = 1i128 << digits[0].shift;
+    let mut partial: i64 = 1 << digits[0].shift;
     let mut prev_width = digits[0].shift + n;
 
     let mut result_widths = Vec::with_capacity(digits.len());
     let mut carry_widths = Vec::with_capacity(digits.len());
 
     for digit in &digits[1..] {
-        let term = 1i128 << digit.shift;
+        let term = 1i64 << digit.shift;
 
         partial += if digit.negative { -term } else { term };
 
-        let width = bits(partial as u128 * max_operand);
+        let width = product_width(partial.unsigned_abs(), n);
         let chain_width = match digit.negative {
             true => prev_width.max(digit.shift + n),
             false => width,
@@ -706,6 +742,22 @@ fn chain<'a, F: TowerField>(
     }
 }
 
+fn limb_bit(limbs: &[u32], k: usize) -> u32 {
+    limbs.get(k / 32).map_or(0, |&limb| (limb >> (k % 32)) & 1)
+}
+
+fn product_width(partial: u64, n: usize) -> usize {
+    if partial == 0 || n == 0 {
+        return 0;
+    }
+
+    let b = (u64::BITS - partial.leading_zeros()) as usize;
+    let rest = partial - (1 << (b - 1));
+    let full = rest != 0 && (n >= b || u128::from(rest) << n >= u128::from(partial));
+
+    n + b - 1 + usize::from(full)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -789,8 +841,10 @@ mod tests {
         word
     }
 
-    fn range_borrows(value: u128, bound: u32, width: usize) -> u128 {
-        borrows((bound - 1) as u128, value, width) & ((1u128 << (width - 1)) - 1)
+    fn range_borrows(value: u128, bound: u128, width: usize) -> u128 {
+        let minuend = bound.min(1 << width) - 1;
+
+        borrows(minuend, value, width) & mask(width - 1)
     }
 
     fn mask(width: usize) -> u128 {
@@ -915,8 +969,8 @@ mod tests {
         (cs.build(), layout, num_cols)
     }
 
-    fn mod_add_case(n: usize, q: u32) -> (ConstraintAst<F>, usize) {
-        let layout = mod_add_scratch_count(n);
+    fn mod_add_case(n: usize, modulus: &[u32]) -> (ConstraintAst<F>, usize) {
+        let layout = ModAddLayout::new(n, modulus).unwrap();
 
         let cs = ConstraintSystem::<F>::new();
         let mut cols = Cols::new(&cs);
@@ -940,7 +994,7 @@ mod tests {
                 flag,
                 range_borrow: &range_borrow,
             },
-            q,
+            &layout,
         );
 
         let num_cols = cols.next;
@@ -1032,7 +1086,7 @@ mod tests {
         let mut cols = Cols::new(&cs);
         let (v, w) = (cols.take(n), cols.take(n - 1));
 
-        range_check(&cs, &v, &w, 3329);
+        range_check(&cs, &v, &w, &[3329]);
 
         assert_eq!(cs.build().roots.len(), n);
     }
@@ -1044,7 +1098,7 @@ mod tests {
         let mut cols = Cols::new(&cs);
         let (v, w) = (cols.take(n), cols.take(n - 1));
 
-        range_check(&cs, &v, &w, 3329);
+        range_check(&cs, &v, &w, &[3329]);
 
         let ast = cs.build();
 
@@ -1233,7 +1287,7 @@ mod tests {
             row.bits(
                 add_start + layout.add_carry_width,
                 layout.range_borrow_width,
-                range_borrows(remainder, q, n),
+                range_borrows(remainder, q.into(), n),
             );
 
             assert!(row.violations(&ast).is_empty(), "{x} * {y}");
@@ -1350,7 +1404,7 @@ mod tests {
 
     #[test]
     fn mod_add_layout_q3329() {
-        let layout = mod_add_scratch_count(12);
+        let layout = ModAddLayout::new(12, &[3329]).unwrap();
 
         assert_eq!(layout.carry_width, 12);
         assert_eq!(layout.borrow_width, 12);
@@ -1359,16 +1413,14 @@ mod tests {
 
     #[test]
     fn mod_add_constraint_count_q3329() {
-        let (ast, _) = mod_add_case(12, 3329);
-
+        let (ast, _) = mod_add_case(12, &[3329]);
         assert_eq!(ast.roots.len(), 4 * 12 + 1);
     }
 
     #[test]
     fn mod_add_accepts_honest_rows_and_rejects_tampered() {
-        for (n, q) in [(12usize, 3329u32), (23, 8380417)] {
-            let (ast, num_cols) = mod_add_case(n, q);
-            let q = q as u128;
+        for (n, q) in [(12usize, 3329u128), (23, 8380417), (40, 0x5_1234_5678)] {
+            let (ast, num_cols) = mod_add_case(n, &[q as u32, (q >> 32) as u32]);
 
             for (x, y) in [
                 (0u128, 0u128),
@@ -1389,7 +1441,7 @@ mod tests {
                 row.bits(3 * n, n, carries(x, y, n));
                 row.bits(4 * n, n, borrows(s, fq, n));
                 row.bit(5 * n, flag);
-                row.bits(5 * n + 1, n - 1, range_borrows(r, q as u32, n));
+                row.bits(5 * n + 1, n - 1, range_borrows(r, q, n));
 
                 assert!(row.violations(&ast).is_empty(), "{x} + {y} mod {q}");
 
@@ -1469,7 +1521,7 @@ mod tests {
     fn mod_add_accepts_only_honest_fill_on_every_boolean_witness() {
         let n = 3;
         for m in [5u32, 6, 7] {
-            let (ast, num_cols) = mod_add_case(n, m);
+            let (ast, num_cols) = mod_add_case(n, &[m]);
             let q = m as u128;
 
             for (x, y) in (0..q).flat_map(|x| (0..q).map(move |y| (x, y))) {
@@ -1482,7 +1534,7 @@ mod tests {
                     | (carries(x, y, n) << n)
                     | (borrows(s, fq, n) << (2 * n))
                     | ((flag as u128) << (3 * n))
-                    | (range_borrows(r, m, n) << (3 * n + 1));
+                    | (range_borrows(r, m.into(), n) << (3 * n + 1));
 
                 let mut row = Row::new(num_cols);
                 row.bits(0, n, x);
@@ -1503,19 +1555,19 @@ mod tests {
     #[test]
     fn range_check_accepts_only_honest_borrows_on_every_boolean_witness() {
         let n = 4;
-        for bound in 1u32..=16 {
+        for bound in 1u32..=40 {
             let cs = ConstraintSystem::<F>::new();
             let mut cols = Cols::new(&cs);
 
             let (v, w) = (cols.take(n), cols.take(n - 1));
 
-            range_check(&cs, &v, &w, bound);
+            range_check(&cs, &v, &w, &[bound]);
 
             let ast = cs.build();
 
             for value in 0..1u128 << n {
                 let expected: Vec<u128> = match value < bound as u128 {
-                    true => alloc::vec![range_borrows(value, bound, n)],
+                    true => alloc::vec![range_borrows(value, bound.into(), n)],
                     false => Vec::new(),
                 };
 
@@ -1532,5 +1584,80 @@ mod tests {
                 assert_eq!(accepted, expected, "{value} < {bound}");
             }
         }
+    }
+
+    #[test]
+    fn mod_add_layout_checks_modulus() {
+        let cases: [(usize, &[u32], bool); 10] = [
+            (4, &[15], true),
+            (4, &[5, 0], true),
+            (40, &[0, 0xff], true),
+            (4, &[], false),
+            (4, &[0], false),
+            (4, &[16], false),
+            (4, &[21], false),
+            (4, &[5, 1], false),
+            (40, &[0, 0], false),
+            (40, &[0, 0x100], false),
+        ];
+
+        for (width, modulus, valid) in cases {
+            assert_eq!(
+                ModAddLayout::new(width, modulus).is_ok(),
+                valid,
+                "{modulus:?} at {width} bits"
+            );
+        }
+    }
+
+    #[test]
+    fn range_check_two_limb_bounds() {
+        let n = 40;
+        for bound in [1u128 << 32, (1 << 33) + 7, (1 << 40) - 1, (1 << 40) + 5] {
+            let cs = ConstraintSystem::<F>::new();
+            let mut cols = Cols::new(&cs);
+
+            let (v, w) = (cols.take(n), cols.take(n - 1));
+
+            range_check(&cs, &v, &w, &[bound as u32, (bound >> 32) as u32]);
+
+            let ast = cs.build();
+            let values = [0, bound - 1, bound, bound + 1, mask(n)];
+
+            for value in values.into_iter().filter(|&value| value < 1 << n) {
+                let mut row = Row::new(2 * n - 1);
+                row.bits(0, n, value);
+                row.bits(n, n - 1, range_borrows(value, bound, n));
+
+                assert_eq!(
+                    row.violations(&ast).is_empty(),
+                    value < bound,
+                    "{value} < {bound}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn product_width_exact() {
+        let large = [(1 << 33) - 1, 1 << 33, (1 << 33) + 1, (1 << 34) - 1];
+        for partial in (1..=1024u64).chain(large) {
+            for n in 1..=90 {
+                let product = u128::from(partial) * mask(n);
+                assert_eq!(
+                    product_width(partial, n),
+                    (u128::BITS - product.leading_zeros()) as usize,
+                    "{partial} at {n} bits"
+                );
+            }
+
+            let low = (u64::BITS - (partial - 1).leading_zeros()) as usize;
+            for n in [128, 1000] {
+                assert_eq!(product_width(partial, n), n + low, "{partial} at {n} bits");
+            }
+        }
+
+        assert_eq!(product_width(0, 12), 0);
+        assert_eq!(product_width(5, 0), 0);
     }
 }
