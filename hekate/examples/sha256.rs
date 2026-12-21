@@ -15,7 +15,7 @@ use hekate_program::circuit::{Circuit, CircuitProgram};
 use hekate_program::{FixedShape, ProgramInstance, ProgramWitness};
 use hekate_prover_sys::prove;
 use hekate_sha2::{
-    BLOCK_WORDS, CpuSha256Block, IV, ROUNDS, STATE_WORDS, Sha256Call, Sha256Chiplet, digest_bytes,
+    BLOCK_WORDS, IV, ROUNDS, STATE_WORDS, Sha256Call, Sha256Chiplet, Sha256Request, digest_bytes,
     pad_message,
 };
 use rand::{TryRngCore, rngs::OsRng};
@@ -24,13 +24,13 @@ use zeroize::Zeroizing;
 type F = Block256;
 type H = DefaultHasher;
 
-const CPU_ACTIVE: usize = CpuSha256Block::COLUMNS;
+const CPU_ACTIVE: usize = Sha256Request::COLUMNS;
 const CPU_CARRY: usize = CPU_ACTIVE + 1;
 const CPU_CHAIN: usize = CPU_CARRY + 1;
 
 struct Statement {
     program: CircuitProgram<F>,
-    block: CpuSha256Block,
+    block: Sha256Request,
     calls: Zeroizing<Vec<Sha256Call>>,
     digest: [u32; STATE_WORDS],
 }
@@ -55,7 +55,7 @@ struct Args {
 }
 
 fn cpu_layout() -> Vec<ColumnType> {
-    let mut layout = CpuSha256Block::layout().to_vec();
+    let mut layout = Sha256Request::layout().to_vec();
     layout.extend([ColumnType::Bit; 3]);
 
     layout
@@ -69,7 +69,7 @@ fn build(message: &[u8], chiplet: &Sha256Chiplet<F>) -> errors::Result<Statement
 
     let mut cx = Circuit::<F>::new("Sha256Inline", num_rows)?;
 
-    let block = CpuSha256Block::declare(&mut cx, 0);
+    let block = Sha256Request::declare(&mut cx, 0);
     let active = cx.column(ColumnType::Bit);
     let carry = cx.column(ColumnType::Bit);
     let chain = cx.column(ColumnType::Bit);
@@ -147,8 +147,11 @@ fn combined_trace(st: &Statement, chiplet: &Sha256Chiplet<F>) -> errors::Result<
 
     for (b, call) in st.calls.iter().enumerate() {
         let first_row = b * rows_per_block;
-        for row in first_row..first_row + rows_per_block {
-            st.block.write(&mut tb, row, call)?;
+
+        st.block.write(&mut tb, first_row, call)?;
+
+        for row in first_row + 1..first_row + rows_per_block {
+            st.block.write_held(&mut tb, row, call)?;
         }
 
         tb.set_bit(CPU_ACTIVE, first_row, Bit::ONE)?;

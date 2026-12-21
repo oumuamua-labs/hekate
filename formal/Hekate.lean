@@ -16,6 +16,7 @@ public import Hekate.Air.SatCheck
 public import Hekate.Air.Shapes
 public import Hekate.Join
 public import Hekate.Merkle
+public import Hekate.Pairing
 public import Hekate.Preimage
 public import Hekate.Soundness
 public import Hekate.Soundness.Buses

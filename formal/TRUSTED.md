@@ -73,13 +73,13 @@ its transcription is reviewed, and the fingerprints fail it when a transcribed
 definition changes, until that change is reviewed. Known answers have the
 kernel decide values that hekate and hekate-math computed. The cross-check
 runs `Sat` and the transcript's order against hekate's own preflight and verifier,
-on four programs that together reach every rule and every branch of that order.
+on five programs that together reach every rule and every branch of that order.
 
 | Transcription | Follows | Checked against |
 |---|---|---|
 | The tower, `Hekate/Tower/` | hekate-math's GF(2⁸) modulus and multiply loop, the rule X² = X + τ and every τ | FIPS-197's products and hekate-math's own test values, in `HekateTests/Tower.lean` |
-| The relation, `Hekate/Air/` | Each rule as hekate's verifier and the code it runs define it | Controls of every rule in `HekateTests/`, hekate's own constants in `Rank.lean`, and the cross-check on the honest traces of four admitted programs and on edits that break or keep their constraints, boundaries, fixed columns and buses, each with preflight's verdict and the verifier's on its proof in three configurations |
-| The transcript, `Hekate/Transcript/` | Its byte framing and the verifier's order of absorbs and draws | The bytes hekate's own transcript test builds, in `HekateTests/Transcript.lean`, and the cross-check, which matches the operations the verifier records for twelve proofs under 32-byte digests to `scheduleOps`, deriving from the program its statement, every table's rows, columns and pins, the zerocheck points, the bus columns, the lookup heights and points, the fold's steps and queries, the masks and the fixed root, and reading the rest from the recording |
+| The relation, `Hekate/Air/` | Each rule as hekate's verifier and the code it runs define it | Controls of every rule in `HekateTests/`, hekate's own constants in `Rank.lean`, and the cross-check on the honest traces of five admitted programs and on edits that break or keep their constraints, boundaries, fixed columns and buses, each with preflight's verdict and the verifier's on its proof in three configurations |
+| The transcript, `Hekate/Transcript/` | Its byte framing and the verifier's order of absorbs and draws | The bytes hekate's own transcript test builds, in `HekateTests/Transcript.lean`, and the cross-check, which matches the operations the verifier records for fifteen proofs under 32-byte digests to `scheduleOps`, deriving from the program its statement, every table's rows, columns and pins, the zerocheck points, the bus columns, the lookup heights and points, the fold's steps and queries, the masks and the fixed root, and reading the rest from the recording |
 | The preimage, `Hekate/Preimage.lean` | The writer in `hekate_program::digest`, the serialization of `Block128` and `Block256`, and `VirtualExpander`'s placement | The writer's bytes for three of `hekate-program`'s test programs, decoded in `HekateTests/Preimage.lean` |
 | The Merkle check, `Hekate/Merkle.lean` | `MerkleTree::verify_batch` at both arities, its layer and its node hash | Honest and tampered multiproofs over toy trees, and four multiproofs `prove_batch` writes, with `verify_batch`'s verdict on each and on a change of each, in `HekateTests/Merkle.lean` |
 

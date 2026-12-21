@@ -2,19 +2,15 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Integers as exponents of a primitive
-//! element of GF(2^128)*.
+//! Integers as exponents of a primitive element of GF(2^128)*.
 //!
-//! `x` travels as `G^x`: integer addition is a
-//! field multiplication and `x · 2^j` is `j`
-//! Frobenius squarings. Every integer an AIR
-//! feeds through these chains must stay below
-//! the group order `2^128 - 1`; past it the
-//! exponent wraps and the relation is void.
+//! `x` travels as `G^x`: integer addition is a field multiplication
+//! and `x · 2^j` is `j` Frobenius squarings. Every integer an AIR
+//! carries this way must stay below the group order `2^128 - 1`;
+//! past it the exponent wraps and the relation is void.
 
 use hekate_core::errors::{self, Error};
 use hekate_math::{BinaryFieldExtras, Flat, HardwareField, TowerField};
-use hekate_program::constraint::builder::{ConstraintSystem, Expr};
 
 pub const GROUP_BITS: usize = 128;
 
@@ -27,7 +23,6 @@ const SEARCH_WINDOW: u128 = 4096;
 /// `pow2[i] = G^(2^i)` for a primitive `G`.
 #[derive(Clone, Debug)]
 pub struct ExpBasis<F: HardwareField> {
-    generator: F,
     pow2: [Flat<F>; GROUP_BITS],
 }
 
@@ -57,103 +52,11 @@ impl<F: TowerField + BinaryFieldExtras + HardwareField> ExpBasis<F> {
             acc = acc.square();
         }
 
-        Ok(Self { generator, pow2 })
-    }
-
-    pub fn generator(&self) -> F {
-        self.generator
-    }
-
-    pub fn pow2(&self) -> &[Flat<F>; GROUP_BITS] {
-        &self.pow2
+        Ok(Self { pow2 })
     }
 
     pub fn tower_pow2(&self) -> [F; GROUP_BITS] {
         core::array::from_fn(|i| self.pow2[i].to_tower())
-    }
-
-    /// `out[t] = G^(x mod 2^(2t+2))`, branch-free in `x`.
-    pub fn chain2(&self, x: u128, out: &mut [Flat<F>]) {
-        let one = Flat::from_raw(F::ONE);
-        let mut acc = one;
-
-        for (t, slot) in out.iter_mut().enumerate() {
-            for i in [2 * t, 2 * t + 1] {
-                let bit = Flat::from_raw(F::from(((x >> i) & 1) as u8));
-                acc *= one + bit * (self.pow2[i] + one);
-            }
-
-            *slot = acc;
-        }
-    }
-}
-
-/// Two bits per step:
-/// `cols[t] = cols[t-1] · Π_{i=2t,2t+1} (1 + bits[i] · (G^(2^i) + 1))`
-/// with `cols[-1] = 1`; `cols.last() = G^x`, `x = Σ bits[i] 2^i`.
-///
-/// # Panics
-/// `bits.len() != 2 · cols.len()`, or
-/// `bits.len() != pow2.len()`.
-pub fn constrain_exp_chain2<'a, F: TowerField>(
-    cs: &'a ConstraintSystem<F>,
-    bits: &[Expr<'a, F>],
-    cols: &[Expr<'a, F>],
-    pow2: &[F],
-) {
-    assert_eq!(
-        bits.len(),
-        2 * cols.len(),
-        "exp chain: {} bits for {} columns",
-        bits.len(),
-        cols.len()
-    );
-    assert_eq!(
-        bits.len(),
-        pow2.len(),
-        "exp chain: {} bits against {} powers",
-        bits.len(),
-        pow2.len()
-    );
-
-    let one = cs.constant(F::ONE);
-
-    let mut prev = one;
-    for (t, &col) in cols.iter().enumerate() {
-        let step0 = cs.constant(pow2[2 * t] + F::ONE);
-        let step1 = cs.constant(pow2[2 * t + 1] + F::ONE);
-
-        cs.constrain(col + prev * (one + bits[2 * t] * step0) * (one + bits[2 * t + 1] * step1));
-
-        prev = col;
-    }
-}
-
-pub fn constrain_squarings<'a, F: TowerField>(
-    cs: &'a ConstraintSystem<F>,
-    base: Expr<'a, F>,
-    cols: &[Expr<'a, F>],
-) {
-    let mut prev = base;
-    for &col in cols {
-        cs.constrain(col + prev * prev);
-
-        prev = col;
-    }
-}
-
-pub fn constrain_fourth_powers<'a, F: TowerField>(
-    cs: &'a ConstraintSystem<F>,
-    base: Expr<'a, F>,
-    cols: &[Expr<'a, F>],
-) {
-    let mut prev = base;
-    for &col in cols {
-        let sq = prev * prev;
-
-        cs.constrain(col + sq * sq);
-
-        prev = col;
     }
 }
 
@@ -194,13 +97,13 @@ mod tests {
 
     #[test]
     fn generator_has_full_order() {
-        let basis = ExpBasis::<F>::new().unwrap();
+        let g = ExpBasis::<F>::new().unwrap().tower_pow2()[0];
 
         for &p in &GROUP_ORDER_PRIMES {
-            assert_ne!(pow(basis.generator(), GROUP_ORDER / p), F::ONE);
+            assert_ne!(pow(g, GROUP_ORDER / p), F::ONE);
         }
 
-        assert_eq!(pow(basis.generator(), GROUP_ORDER), F::ONE);
+        assert_eq!(pow(g, GROUP_ORDER), F::ONE);
     }
 
     #[test]
@@ -211,39 +114,18 @@ mod tests {
     #[test]
     fn squarings_are_doublings_of_the_exponent() {
         let basis = ExpBasis::<F>::new().unwrap();
+        let g = basis.pow2[0].to_tower();
+
         for i in 0..GROUP_BITS {
-            assert_eq!(
-                basis.pow2()[i].to_tower(),
-                pow(basis.generator(), 1u128 << i)
-            );
+            assert_eq!(basis.pow2[i].to_tower(), pow(g, 1u128 << i));
         }
 
-        assert_eq!(basis.tower_pow2()[..], basis.pow2().map(Flat::to_tower)[..]);
-    }
-
-    #[test]
-    fn chain_reaches_the_exponent() {
-        let basis = ExpBasis::<F>::new().unwrap();
-
-        let mut out = [Flat::from_raw(F::ZERO); 16];
-        for x in [0u128, 1, 0xffff_ffff, 0x9e37_79b9_7f4a_7c15] {
-            basis.chain2(x, &mut out);
-
-            for (t, &value) in out.iter().enumerate() {
-                let masked = x & ((1u128 << (2 * t + 2)) - 1);
-                assert_eq!(
-                    value.to_tower(),
-                    pow(basis.generator(), masked),
-                    "x = {x:#x}, t = {t}"
-                );
-            }
-        }
+        assert_eq!(basis.tower_pow2()[..], basis.pow2.map(Flat::to_tower)[..]);
     }
 
     #[test]
     fn addition_is_multiplication() {
-        let basis = ExpBasis::<F>::new().unwrap();
-        let g = basis.generator();
+        let g = ExpBasis::<F>::new().unwrap().tower_pow2()[0];
 
         let a = 0x1234_5678_9abc_def0u128;
         let b = 0x0fed_cba9_8765_4321u128;
@@ -253,8 +135,7 @@ mod tests {
 
     #[test]
     fn frobenius_shifts_exponent() {
-        let basis = ExpBasis::<F>::new().unwrap();
-        let g = basis.generator();
+        let g = ExpBasis::<F>::new().unwrap().tower_pow2()[0];
 
         let x = 0xdead_beef_u128;
 

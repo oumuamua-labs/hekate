@@ -362,7 +362,7 @@ where
         let mut cx = Circuit::<F>::new("NttChiplet", num_rows)?;
 
         let layout =
-            NttLayout::declare(&mut cx, params.q, params.bit_width(), schedule.registers());
+            NttLayout::declare(&mut cx, params.q, params.bit_width(), schedule.registers())?;
 
         for (col, shape) in NttPins::build(&schedule, &layout) {
             cx.fix(col, shape);

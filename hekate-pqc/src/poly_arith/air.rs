@@ -38,10 +38,10 @@ pub(crate) fn constrain<F: TowerField>(cs: &ConstraintSystem<F>, q: u32, ly: &Po
     let u1_add = ModAddExprs::new(cs, &ly.u1_add, &ly.add);
     let out1_add = ModAddExprs::new(cs, &ly.out1_add, &ly.add);
 
-    mod_add(cs, &in0, &t00, &u0, &u0_add.witness(), q);
-    mod_add(cs, &u0, &g, &out0, &out0_add.witness(), q);
-    mod_add(cs, &in1, &t01, &u1, &u1_add.witness(), q);
-    mod_add(cs, &u1, &t10, &out1, &out1_add.witness(), q);
+    mod_add(cs, &in0, &t00, &u0, &u0_add.witness(), &ly.add);
+    mod_add(cs, &u0, &g, &out0, &out0_add.witness(), &ly.add);
+    mod_add(cs, &in1, &t01, &u1, &u1_add.witness(), &ly.add);
+    mod_add(cs, &u1, &t10, &out1, &out1_add.witness(), &ly.add);
 
     for (value, word) in [
         (&a0, ly.v_a0),

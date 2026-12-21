@@ -52,65 +52,6 @@ def parseCase (text : String) : Except String Case := do
     | [] => throw "empty line"
   return c
 
-/-! ## Roots as polynomials -/
-
-/-- A monomial, the sorted indices of the cells it multiplies, cell `(col, next)` at `2·col + next`. -/
-abbrev Mono := List ℕ
-
-/-- A polynomial in the cells: monomials in increasing order, each with the tower coordinates of
-its nonzero coefficient. -/
-abbrev Poly := List (Mono × ℕ)
-
-def compareMono : Mono → Mono → Ordering
-  | [], [] => .eq
-  | [], _ :: _ => .lt
-  | _ :: _, [] => .gt
-  | a :: as, b :: bs => (compare a b).then (compareMono as bs)
-
-def comparePoly : Poly → Poly → Ordering
-  | [], [] => .eq
-  | [], _ :: _ => .lt
-  | _ :: _, [] => .gt
-  | (m, a) :: p, (n, b) :: q => ((compareMono m n).then (compare a b)).then (comparePoly p q)
-
-/-- The product of two coefficients, `mul256` with 1 as its unit. -/
-def mulCoeff (a b : ℕ) : ℕ :=
-  if a = 1 then b else if b = 1 then a else mul256 a b
-
-def add : Poly → Poly → Poly
-  | [], q => q
-  | p, [] => p
-  | (m, a) :: p, (n, b) :: q =>
-    match compareMono m n with
-    | .lt => (m, a) :: add p ((n, b) :: q)
-    | .gt => (n, b) :: add ((m, a) :: p) q
-    | .eq => if a ^^^ b = 0 then add p q else (m, a ^^^ b) :: add p q
-
-/-- Sorts the monomials and adds the coefficients of equal ones. -/
-def collect (terms : List (Mono × ℕ)) : Poly :=
-  ((terms.mergeSort fun s t => compareMono s.1 t.1 != .gt).foldr (fun t acc => add [t] acc) [])
-
-def mul (p q : Poly) : Poly :=
-  collect (p.flatMap fun (m, a) => q.map fun (n, b) => (m.merge n (· ≤ ·), mulCoeff a b))
-
-def scale (v : ℕ) (p : Poly) : Poly :=
-  if v = 0 then [] else p.map fun (m, a) => (m, mulCoeff v a)
-
-/-- Node `e`'s polynomial, its children's read from `done` as `ConstraintExpr.evalNat` reads
-their values. -/
-def nodePoly (done : Array Poly) : ConstraintExpr GF256 → Poly
-  | .cell c => [([2 * c.col + if c.nextRow then 1 else 0], 1)]
-  | .const v => scale (Coords.toNat v) [([], 1)]
-  | .add a b => add (done[a]?.getD []) (done[b]?.getD [])
-  | .mul a b => mul (done[a]?.getD []) (done[b]?.getD [])
-  | .scale v a => scale (Coords.toNat v) (done[a]?.getD [])
-  | .sum cs => cs.foldl (fun acc c => add acc (done[c]?.getD [])) []
-
-/-- The roots' polynomials, sorted. -/
-def rootPolys (ast : ConstraintAst GF256) : List Poly :=
-  let done := ast.arena.foldl (fun done e => done.push (nodePoly done e)) #[]
-  (ast.roots.map fun i => done[i]?.getD []).mergeSort fun p q => comparePoly p q != .gt
-
 /-! ## The checks -/
 
 /-- The blocks the round selector's cadence counts. -/
@@ -161,14 +102,5 @@ def check (text : String) : Except String String := do
 
 end KeccakCross
 
-def main (args : List String) : IO UInt32 := do
-  let [file] := args | do
-    IO.eprintln "usage: lake env lean --run Cross.lean <case file>"
-    return 2
-  match KeccakCross.check (← IO.FS.readFile file) with
-  | .ok line =>
-    IO.println s!"cross-check: {line}"
-    return 0
-  | .error e =>
-    IO.eprintln s!"cross-check: {file}: {e}"
-    return 1
+def main (args : List String) : IO UInt32 :=
+  runChecks (fun file => return KeccakCross.check (← IO.FS.readFile file)) args

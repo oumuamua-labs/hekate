@@ -29,10 +29,10 @@ pub(crate) fn constrain<F: TowerField>(cs: &ConstraintSystem<F>, q: u32, ly: &Nt
     let s1_add = ModAddExprs::new(cs, &ly.s1_add, &ly.add);
     let s2_sub = ModAddExprs::new(cs, &ly.s2_sub, &ly.add);
 
-    mod_add(cs, &a, &y, &s1, &s1_add.witness(), q);
-    mod_add(cs, &s2, &y, &a, &s2_sub.witness(), q);
+    mod_add(cs, &a, &y, &s1, &s1_add.witness(), &ly.add);
+    mod_add(cs, &s2, &y, &a, &s2_sub.witness(), &ly.add);
 
-    range_check(cs, &s2, &bits(cs, ly.s2_range_borrow, bw - 1), q);
+    range_check(cs, &s2, &bits(cs, ly.s2_range_borrow, bw - 1), &[q]);
 
     let pp0 = bits(cs, ly.mul_pp0, ly.mul.pp0_width);
     let sums = groups(cs, &ly.mul_sums);

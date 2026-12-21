@@ -1,0 +1,953 @@
+hekate-formal-modmul 1
+params FormalModmulFixed formal_modmul_fixed 4 32 1 4 5 fixed ffffffff ffffffff ffffffff 7fffffff
+layout b32 29 bit 1 b128 156 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 420
+virtual bit 128 b32 4 bit 128 b32 4 bit 128 b32 4 bit 160 b32 5 bit 256 b32 8 bit 128 b32 4 bit 1 b128 156 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 420
+expander some
+entry expandBits 4 b32
+entry reusePassThrough 0 4 b32
+entry expandBits 4 b32
+entry reusePassThrough 4 4 b32
+entry expandBits 4 b32
+entry reusePassThrough 8 4 b32
+entry expandBits 5 b32
+entry reusePassThrough 12 5 b32
+entry expandBits 8 b32
+entry reusePassThrough 17 8 b32
+entry expandBits 4 b32
+entry reusePassThrough 25 4 b32
+entry controlBits 1
+entry passThrough 156 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 420 b128
+boundaries 0
+bus formal_modmul_fixed permutation 957 - column:128 column:129 column:130 column:131 column:260 column:261 column:262 column:263 column:392 column:393 column:394 column:395 emitRank:response
+roots 770
+plan 3c5ade6c1034bb2
+plan 6a35ef61ca70808
+plan 24774cdf747db0d
+plan ebe06de91f07906
+plan 132d079a7578bf21
+plan 47d8b9438f4e818
+plan 1f30711b1669575c
+plan ab113413023241e
+plan 11e84ed0e3618f61
+plan 4ee7c28f8d2d541
+plan f26264f64d25d5f
+plan a847c018c35010b
+plan 996d3379bfdd3f3
+sum c85d4b53ad2d9414eb059e96ae544bdc
+sum 6d580b301d1ecf98f560b09fdff059f5
+sum 8773a0d918ed1f11544720ab17b0a071
+sum 2c084675a50b42338c373d9662cb8d33
+sum 9d16818560e06c672ed3a5ca638947a5
+sum 6c414cfa67e95a51261aa7fc96280480
+sum 8b41d1c9fac692d59b3068c9fb4d3dee
+sum 3ad2395ac977bfdbe36f5ded05cb0fee
+sum 9a876817c7f8c6dfb2d7ea57a5e455a6
+sum cba3ea6f918380c22a906773f8665072
+sum 178c0cfa563d8ffc6e6437a48752718
+sum 14a4718abf624134105d74f8e02f5e6e
+sum b3dd38ab5943b1c0801478eac6965c
+calls 1 rows 2
+fixed 957 cadence 1 1 0 1
+params FormalModmulFixed formal_modmul_fixed 4 32 1 4 5 fixed ffffffff 1fffffff 0 0
+layout b32 31 bit 1 b128 156 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 386
+virtual bit 128 b32 4 bit 128 b32 4 bit 128 b32 4 bit 224 b32 7 bit 256 b32 8 bit 128 b32 4 bit 1 b128 156 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 386
+expander some
+entry expandBits 4 b32
+entry reusePassThrough 0 4 b32
+entry expandBits 4 b32
+entry reusePassThrough 4 4 b32
+entry expandBits 4 b32
+entry reusePassThrough 8 4 b32
+entry expandBits 7 b32
+entry reusePassThrough 12 7 b32
+entry expandBits 8 b32
+entry reusePassThrough 19 8 b32
+entry expandBits 4 b32
+entry reusePassThrough 27 4 b32
+entry controlBits 1
+entry passThrough 156 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 386 b128
+boundaries 0
+bus formal_modmul_fixed permutation 1023 - column:128 column:129 column:130 column:131 column:260 column:261 column:262 column:263 column:392 column:393 column:394 column:395 emitRank:response
+roots 736
+plan 1cdf51b7c4f2d196
+plan 13ab6295790b085
+plan 157fedb17df2da36
+plan 1ed85fbe5bd9cb4e
+plan 152ab8614ddd4ecd
+plan b2c9a702e8bd01d
+plan 3dfeca712188376
+plan 58ee0c01f40288
+plan 1e951709128d676f
+plan a768d2df1fe7f40
+plan 1974cf736e7d2fc8
+plan 82ca9320f0c3a78
+sum b913505d2cd82ad22fc9956d18e23dbc
+sum 98f755e62cb720c97a5f0347c9843d87
+sum 63275502c4440c86795f52695e5ba67d
+sum f774698176f97fb84a21dde55caf8e3d
+sum f308a89ebb4d8847bae86d6dd6e4694d
+sum 7839401c7ddad890fa77becf5e65437d
+sum 58f75b1f3fd3641675f48891b7b62e28
+sum 672fd14f16d66fed82bb7e711cbb0f7b
+sum f4a896803e07d0bd04cd3e9d453c3bd5
+sum 83f4ef1c5b1870c1ef923cb575f5d18d
+sum bfbaf7f0d4c8b6624912e6f4c5bb351a
+sum ab94ffc6099236315c5336a8f3c40781
+calls 1 rows 2
+fixed 1023 cadence 1 1 0 1
+calls 3 rows 4
+fixed 1023 cadence 1 3 0 1
+params FormalModmulPublic formal_modmul_public 16 32 2 1 5 public
+layout b32 92 bit 3 b128 126 b32 4 b128 16 b32 4 b128 16 b32 4 b128 16 b32 4 b128 545
+virtual bit 512 b32 16 bit 544 b32 17 bit 64 b32 16 bit 64 b32 16 bit 64 b32 16 bit 288 b32 9 bit 64 b32 2 bit 3 b128 126 b32 4 b128 16 b32 4 b128 16 b32 4 b128 16 b32 4 b128 545
+expander some
+entry expandBits 16 b32
+entry reusePassThrough 0 16 b32
+entry expandBits 17 b32
+entry reusePassThrough 16 17 b32
+entry expandBits 2 b32
+entry reusePassThrough 33 2 b32
+entry passThrough 14 b32
+entry expandBits 2 b32
+entry reusePassThrough 49 2 b32
+entry passThrough 14 b32
+entry expandBits 2 b32
+entry reusePassThrough 65 2 b32
+entry passThrough 14 b32
+entry expandBits 9 b32
+entry reusePassThrough 81 9 b32
+entry expandBits 2 b32
+entry reusePassThrough 90 2 b32
+entry controlBits 3
+entry passThrough 126 b128
+entry passThrough 4 b32
+entry passThrough 16 b128
+entry passThrough 4 b32
+entry passThrough 16 b128
+entry passThrough 4 b32
+entry passThrough 16 b128
+entry passThrough 4 b32
+entry passThrough 545 b128
+boundaries 0
+bus formal_modmul_public permutation 1694 - column:1153 column:1154 column:1155 column:1156 column:1157 column:1158 column:1159 column:1160 column:1161 column:1162 column:1163 column:1164 column:1165 column:1166 column:1167 column:1168 column:512 column:513 column:514 column:515 column:516 column:517 column:518 column:519 column:520 column:521 column:522 column:523 column:524 column:525 column:526 column:527 column:1233 column:1234 column:1235 column:1236 column:1237 column:1238 column:1239 column:1240 column:1241 column:1242 column:1243 column:1244 column:1245 column:1246 column:1247 column:1248 column:1313 column:1314 column:1315 column:1316 column:1317 column:1318 column:1319 column:1320 column:1321 column:1322 column:1323 column:1324 column:1325 column:1326 column:1327 column:1328 emitRank:response
+roots 877
+plan 98e001f58b9646f
+plan d8127aeb9394fb9
+plan ad0d6df91b997a1
+plan 1330f0aec94f9467
+plan 15c07281c7b1f08e
+plan 42575699611bd69
+plan 128a785164718a43
+plan ef7b3932d1571e
+plan f547e21013123f8
+plan 1db98108cf90f0d2
+plan 1077d32a96de1d1f
+plan 15d877d4ab88aac5
+plan a576cbd4a14b065
+plan 38b051cdb7694cb
+sum 42f22df8f72887f74f525411b65592c6
+sum af2392e08f585c4d0b92fa6ccd091f9
+sum 908d46902dd6a0c1313b98147b525149
+sum 3721408fb457a78855bb6b45cf259c18
+sum c1042abdd95aefe4d894a525c128f52f
+sum 73ce555ab7f845f8b0b26f93dcc85c8a
+sum 5d078db1cf369bb9aaab623227479dbf
+sum 34d10785ec3de42fb3e6070ad63a9c12
+sum 78bdad1613a12ed712cda5215f7859e3
+sum 52f899ca497464076e5934dc128fda91
+sum 9d16ffa7fb68f0d2a5c953ee4803f3f1
+sum 382f10bf4f4a73ec7d2454a5f59a6e0b
+sum 2fbd96063d1e87130c7d443fe986d057
+sum 4e27f1007f29a6fc8fb23dc00d7c95b
+calls 1 rows 8
+fixed 1693 cadence 8 1 0 0 0 0 0 0 0 0 1
+fixed 1694 cadence 8 1 0 1 0 0 0 0 0 0 0
+calls 3 rows 32
+fixed 1693 cadence 8 4 0 0 0 0 0 0 0 0 1
+fixed 1694 cadence 8 3 0 1 0 0 0 0 0 0 0
+params ModmulRsa2048 modmul_rsa2048 64 24 4 1 5 public
+layout b32 350 bit 3 b128 260 b8 16 b128 25 b8 16 b128 25 b8 16 b128 25 b8 16 b128 25 b8 16 b128 25 b8 16 b128 25 b8 16 b128 25 b8 16 b128 2098
+virtual bit 2048 b32 64 bit 2080 b32 65 bit 96 b32 64 bit 96 b32 64 bit 96 b32 64 bit 832 b32 26 bit 96 b32 3 bit 3 b128 260 b8 16 b128 25 b8 16 b128 25 b8 16 b128 25 b8 16 b128 25 b8 16 b128 25 b8 16 b128 25 b8 16 b128 25 b8 16 b128 2098
+expander some
+entry expandBits 64 b32
+entry reusePassThrough 0 64 b32
+entry expandBits 65 b32
+entry reusePassThrough 64 65 b32
+entry expandBits 3 b32
+entry reusePassThrough 129 3 b32
+entry passThrough 61 b32
+entry expandBits 3 b32
+entry reusePassThrough 193 3 b32
+entry passThrough 61 b32
+entry expandBits 3 b32
+entry reusePassThrough 257 3 b32
+entry passThrough 61 b32
+entry expandBits 26 b32
+entry reusePassThrough 321 26 b32
+entry expandBits 3 b32
+entry reusePassThrough 347 3 b32
+entry controlBits 3
+entry passThrough 260 b128
+entry passThrough 16 b8
+entry passThrough 25 b128
+entry passThrough 16 b8
+entry passThrough 25 b128
+entry passThrough 16 b8
+entry passThrough 25 b128
+entry passThrough 16 b8
+entry passThrough 25 b128
+entry passThrough 16 b8
+entry passThrough 25 b128
+entry passThrough 16 b8
+entry passThrough 25 b128
+entry passThrough 16 b8
+entry passThrough 25 b128
+entry passThrough 16 b8
+entry passThrough 2098 b128
+boundaries 0
+bus modmul_rsa2048 permutation 5696 - column:4353 column:4354 column:4355 column:4356 column:4357 column:4358 column:4359 column:4360 column:4361 column:4362 column:4363 column:4364 column:4365 column:4366 column:4367 column:4368 column:4369 column:4370 column:4371 column:4372 column:4373 column:4374 column:4375 column:4376 column:4377 column:4378 column:4379 column:4380 column:4381 column:4382 column:4383 column:4384 column:4385 column:4386 column:4387 column:4388 column:4389 column:4390 column:4391 column:4392 column:4393 column:4394 column:4395 column:4396 column:4397 column:4398 column:4399 column:4400 column:4401 column:4402 column:4403 column:4404 column:4405 column:4406 column:4407 column:4408 column:4409 column:4410 column:4411 column:4412 column:4413 column:4414 column:4415 column:4416 column:2048 column:2049 column:2050 column:2051 column:2052 column:2053 column:2054 column:2055 column:2056 column:2057 column:2058 column:2059 column:2060 column:2061 column:2062 column:2063 column:2064 column:2065 column:2066 column:2067 column:2068 column:2069 column:2070 column:2071 column:2072 column:2073 column:2074 column:2075 column:2076 column:2077 column:2078 column:2079 column:2080 column:2081 column:2082 column:2083 column:2084 column:2085 column:2086 column:2087 column:2088 column:2089 column:2090 column:2091 column:2092 column:2093 column:2094 column:2095 column:2096 column:2097 column:2098 column:2099 column:2100 column:2101 column:2102 column:2103 column:2104 column:2105 column:2106 column:2107 column:2108 column:2109 column:2110 column:2111 column:4513 column:4514 column:4515 column:4516 column:4517 column:4518 column:4519 column:4520 column:4521 column:4522 column:4523 column:4524 column:4525 column:4526 column:4527 column:4528 column:4529 column:4530 column:4531 column:4532 column:4533 column:4534 column:4535 column:4536 column:4537 column:4538 column:4539 column:4540 column:4541 column:4542 column:4543 column:4544 column:4545 column:4546 column:4547 column:4548 column:4549 column:4550 column:4551 column:4552 column:4553 column:4554 column:4555 column:4556 column:4557 column:4558 column:4559 column:4560 column:4561 column:4562 column:4563 column:4564 column:4565 column:4566 column:4567 column:4568 column:4569 column:4570 column:4571 column:4572 column:4573 column:4574 column:4575 column:4576 column:4673 column:4674 column:4675 column:4676 column:4677 column:4678 column:4679 column:4680 column:4681 column:4682 column:4683 column:4684 column:4685 column:4686 column:4687 column:4688 column:4689 column:4690 column:4691 column:4692 column:4693 column:4694 column:4695 column:4696 column:4697 column:4698 column:4699 column:4700 column:4701 column:4702 column:4703 column:4704 column:4705 column:4706 column:4707 column:4708 column:4709 column:4710 column:4711 column:4712 column:4713 column:4714 column:4715 column:4716 column:4717 column:4718 column:4719 column:4720 column:4721 column:4722 column:4723 column:4724 column:4725 column:4726 column:4727 column:4728 column:4729 column:4730 column:4731 column:4732 column:4733 column:4734 column:4735 column:4736 emitRank:response
+roots 2971
+plan 1728d1ef6aa04521
+plan 1f2441fd3316192b
+plan 1cdfebce64e75092
+plan d42a8fac46621b8
+plan 1cf984f280886064
+plan bffc38a016f7bc4
+plan 17536b6282e84d
+plan 10c06fe38c3e45ee
+plan c3af63feb2a8b57
+plan 1f1f97ad99e1c6ec
+plan 6867f9510a0bafc
+plan 283f07aa9401e2b
+plan 1d74be9fd6262182
+plan 1c4c8f4695033009
+plan 18cceab56755b0fe
+plan 1bc9e592126a7c18
+plan 12129ef81965a517
+plan f15e4f0256b43d2
+plan 1a1f0c844eaed6ae
+plan 7d8aea99dc81a25
+plan 55edf2ae380d6a6
+plan 187433768af33144
+plan 1d9ebe5b222a8f32
+plan 1ba7d965a1966979
+plan 16c95a68c7378bda
+plan 1364ce0ca68d0440
+plan 11f0d3a05fabfc4d
+plan 151e815b037be670
+plan 92addbe2aef794e
+plan 839cddb1dc18f21
+plan 1373a84d3fc04106
+plan 1ef0ed6faf51ee5b
+plan 1e82c815dbd721f4
+plan 11c8cf3f7c049b9c
+plan 14b6fd2133b46369
+plan 30ca63cfedf614d
+plan d679b1a5387739b
+plan 39f3df28b67792e
+plan a10c2c101cc1a6b
+plan 1b0bea1a001e47bf
+plan 139c2865da04d2c0
+plan 78608c312677e2d
+plan 42f0031cca3cb4c
+plan 1eec15e11f6f02df
+plan 1724bbdda7487529
+plan 12637e30526d1cb
+plan 1b81b8f7106beaa8
+sum c6d349d6153bb8214e4554e5037e9d1b
+sum 1a3c752e11547b153a88e5b8eb3b5f89
+sum f0e519691db900c45b530353f74320e3
+sum 1f549f310519de27054d4cc341b43f97
+sum 6cecc7a80a08ccb2e8e00fbb3f6ad247
+sum 50712bb3ad798c8aa5f56a128385a4e3
+sum 3a7114e4ffffa0ce19784472fcabc515
+sum 4b98e120dfccb5ae6e90521511f3e0bb
+sum 5a24437cc6957701fe254ea812d8ddb5
+sum ef6cc9ed56110ba6aea31a69f16d6dee
+sum 37b304fcaeed9fa561fa5081166a28cc
+sum 5a630cd5b494921c61b9bc9e4ce97ec1
+sum c4b3cf952e3ac2e7069acd3d33e0ab26
+sum 5488ab68e594030ed1569b1ffbe822dd
+sum ab98b2498e152da5a38aa1bcc9b7c646
+sum febdf317fde8a318f5f9f53994f88063
+sum 98fb0dd716fcae90d0acb72dcf027718
+sum d11c15e51e4767fa004b9468a04babe9
+sum 526ea239f5d72e083421e67d8d7526af
+sum 3be64a08d2d40e00b4fbe6bf138b44d9
+sum 2fff29e420edf2286516e53ceb5c9d2e
+sum 5b7180cb58359357994eb01bad216515
+sum 62156b7cd6cb693a992fe1c52e26ca09
+sum 15e5a79b605f301392756c233c3e54e6
+sum 3c07efe75f4966c41e67cefa9ebfe20e
+sum fc0408284c6e8e7faa540d4f319c838f
+sum ab0939caebc664cb312b6a4f1e253d97
+sum 2a4e2a2325731a313de4dc4640fea903
+sum 270aee058b5b22ffc127e254609e2d18
+sum 4f022f4d670c96734644503e5041f5e9
+sum 2d68c744c4194fc31f22f74324c88aca
+sum f0c30538a817b4e1b18a33a7088c5dcc
+sum 1ad32f5a65f17ebcf9939af5d3433ec0
+sum 2c8e27768df43c95c3d80fd7f4684509
+sum 6a6a0cc939f65bbec0b62c09c16ee83d
+sum 68d909ec1363e105f69fb1ab60f2a54a
+sum 3251177e51a9ae923fb601346030c3a
+sum 7730cf0f6b8cf101d8cbe204a2eb66e2
+sum 3abb49c816a0110b3d5dee271cc6f197
+sum 72006c9ff0694a48fd069c3954914328
+sum a195a8b10fedb84a8eb2b8a1d3edf70c
+sum 332a082a72d1fa6120f12eb747b8e341
+sum 1e05b34ba87df6f4559af4427f7da3b2
+sum c36cd8ad27b3bcc90eaa04d2d380ecaa
+sum 55e0728b9d93e8ffe4767bf2a2130d10
+sum 54a4c35ca6779f11aa89d8df6abab397
+sum 2567e28c30e3ba85789e711751907f2a
+calls 1 rows 64
+fixed 5695 segments
+segment 22 2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+segment 20 1 44 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+fixed 5696 cadence 22 1 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+calls 3 rows 128
+fixed 5695 segments
+segment 22 5 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+segment 18 1 110 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+fixed 5696 cadence 22 3 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+params ModmulRsa3072 modmul_rsa3072 96 32 2 1 5 public
+layout b32 492 bit 3 b128 286 b32 4 b128 17 b32 4 b128 17 b32 4 b128 17 b32 4 b128 3106
+virtual bit 3072 b32 96 bit 3104 b32 97 bit 64 b32 96 bit 64 b32 96 bit 64 b32 96 bit 288 b32 9 bit 64 b32 2 bit 3 b128 286 b32 4 b128 17 b32 4 b128 17 b32 4 b128 17 b32 4 b128 3106
+expander some
+entry expandBits 96 b32
+entry reusePassThrough 0 96 b32
+entry expandBits 97 b32
+entry reusePassThrough 96 97 b32
+entry expandBits 2 b32
+entry reusePassThrough 193 2 b32
+entry passThrough 94 b32
+entry expandBits 2 b32
+entry reusePassThrough 289 2 b32
+entry passThrough 94 b32
+entry expandBits 2 b32
+entry reusePassThrough 385 2 b32
+entry passThrough 94 b32
+entry expandBits 9 b32
+entry reusePassThrough 481 9 b32
+entry expandBits 2 b32
+entry reusePassThrough 490 2 b32
+entry controlBits 3
+entry passThrough 286 b128
+entry passThrough 4 b32
+entry passThrough 17 b128
+entry passThrough 4 b32
+entry passThrough 17 b128
+entry passThrough 4 b32
+entry passThrough 17 b128
+entry passThrough 4 b32
+entry passThrough 3106 b128
+boundaries 0
+bus modmul_rsa3072 permutation 7214 - column:6433 column:6434 column:6435 column:6436 column:6437 column:6438 column:6439 column:6440 column:6441 column:6442 column:6443 column:6444 column:6445 column:6446 column:6447 column:6448 column:6449 column:6450 column:6451 column:6452 column:6453 column:6454 column:6455 column:6456 column:6457 column:6458 column:6459 column:6460 column:6461 column:6462 column:6463 column:6464 column:6465 column:6466 column:6467 column:6468 column:6469 column:6470 column:6471 column:6472 column:6473 column:6474 column:6475 column:6476 column:6477 column:6478 column:6479 column:6480 column:6481 column:6482 column:6483 column:6484 column:6485 column:6486 column:6487 column:6488 column:6489 column:6490 column:6491 column:6492 column:6493 column:6494 column:6495 column:6496 column:6497 column:6498 column:6499 column:6500 column:6501 column:6502 column:6503 column:6504 column:6505 column:6506 column:6507 column:6508 column:6509 column:6510 column:6511 column:6512 column:6513 column:6514 column:6515 column:6516 column:6517 column:6518 column:6519 column:6520 column:6521 column:6522 column:6523 column:6524 column:6525 column:6526 column:6527 column:6528 column:3072 column:3073 column:3074 column:3075 column:3076 column:3077 column:3078 column:3079 column:3080 column:3081 column:3082 column:3083 column:3084 column:3085 column:3086 column:3087 column:3088 column:3089 column:3090 column:3091 column:3092 column:3093 column:3094 column:3095 column:3096 column:3097 column:3098 column:3099 column:3100 column:3101 column:3102 column:3103 column:3104 column:3105 column:3106 column:3107 column:3108 column:3109 column:3110 column:3111 column:3112 column:3113 column:3114 column:3115 column:3116 column:3117 column:3118 column:3119 column:3120 column:3121 column:3122 column:3123 column:3124 column:3125 column:3126 column:3127 column:3128 column:3129 column:3130 column:3131 column:3132 column:3133 column:3134 column:3135 column:3136 column:3137 column:3138 column:3139 column:3140 column:3141 column:3142 column:3143 column:3144 column:3145 column:3146 column:3147 column:3148 column:3149 column:3150 column:3151 column:3152 column:3153 column:3154 column:3155 column:3156 column:3157 column:3158 column:3159 column:3160 column:3161 column:3162 column:3163 column:3164 column:3165 column:3166 column:3167 column:6593 column:6594 column:6595 column:6596 column:6597 column:6598 column:6599 column:6600 column:6601 column:6602 column:6603 column:6604 column:6605 column:6606 column:6607 column:6608 column:6609 column:6610 column:6611 column:6612 column:6613 column:6614 column:6615 column:6616 column:6617 column:6618 column:6619 column:6620 column:6621 column:6622 column:6623 column:6624 column:6625 column:6626 column:6627 column:6628 column:6629 column:6630 column:6631 column:6632 column:6633 column:6634 column:6635 column:6636 column:6637 column:6638 column:6639 column:6640 column:6641 column:6642 column:6643 column:6644 column:6645 column:6646 column:6647 column:6648 column:6649 column:6650 column:6651 column:6652 column:6653 column:6654 column:6655 column:6656 column:6657 column:6658 column:6659 column:6660 column:6661 column:6662 column:6663 column:6664 column:6665 column:6666 column:6667 column:6668 column:6669 column:6670 column:6671 column:6672 column:6673 column:6674 column:6675 column:6676 column:6677 column:6678 column:6679 column:6680 column:6681 column:6682 column:6683 column:6684 column:6685 column:6686 column:6687 column:6688 column:6753 column:6754 column:6755 column:6756 column:6757 column:6758 column:6759 column:6760 column:6761 column:6762 column:6763 column:6764 column:6765 column:6766 column:6767 column:6768 column:6769 column:6770 column:6771 column:6772 column:6773 column:6774 column:6775 column:6776 column:6777 column:6778 column:6779 column:6780 column:6781 column:6782 column:6783 column:6784 column:6785 column:6786 column:6787 column:6788 column:6789 column:6790 column:6791 column:6792 column:6793 column:6794 column:6795 column:6796 column:6797 column:6798 column:6799 column:6800 column:6801 column:6802 column:6803 column:6804 column:6805 column:6806 column:6807 column:6808 column:6809 column:6810 column:6811 column:6812 column:6813 column:6814 column:6815 column:6816 column:6817 column:6818 column:6819 column:6820 column:6821 column:6822 column:6823 column:6824 column:6825 column:6826 column:6827 column:6828 column:6829 column:6830 column:6831 column:6832 column:6833 column:6834 column:6835 column:6836 column:6837 column:6838 column:6839 column:6840 column:6841 column:6842 column:6843 column:6844 column:6845 column:6846 column:6847 column:6848 emitRank:response
+roots 4001
+plan 5ce98813068024d
+plan 1294c3551e4da075
+plan afe58bceb70ca80
+plan 1a144296a71bce06
+plan 8f7c8bf3cbcd286
+plan a5f3d5be1d7a781
+plan bc6b1f886f27c7c
+plan d2e26952c0d5177
+plan e959b31d1282672
+plan ffd0fce7642fb6d
+plan 1164846b1b5dd068
+plan 12cbf907c078a563
+plan 14336da465937a5e
+plan 159ae2410aae4f59
+plan 170256ddafc92454
+plan 1869cb7a54e3f94f
+plan 19d14016f9fece4a
+plan 1b38b4b39f19a345
+plan 1ca0295044347840
+plan 1e079dece94f4d3b
+plan 1f6f12898e6a2236
+plan d687263384f732
+plan 23dfbc2d89fcc2d
+plan 3a5705f7dbaa128
+plan 50ce4fc22d57623
+plan 6745998c7f04b1e
+plan 7dbce356d0b2019
+plan 94342d21225f514
+plan aaab76eb740ca0f
+plan c122c0b5c5b9f0a
+plan d79a0a801767405
+plan ee11544a6914900
+plan 104889e14bac1dfb
+plan 11affe7df0c6f2f6
+plan 1317731a95e1c7f1
+plan 147ee7b73afc9cec
+plan 15e65c53e01771e7
+plan 174dd0f0853246e2
+plan 18b5458d2a4d1bdd
+plan 1a1cba29cf67f0d8
+plan 1b842ec67482c5d3
+plan 1ceba363199d9ace
+plan 1e5317ffbeb86fc9
+plan 1fba8c9c63d344c4
+plan 122013908ee19c0
+plan 28975d5ae08eebb
+plan 3f0ea725323c3b6
+plan 5585f0ef83e98b1
+plan 6bfd3ab9d596dac
+plan 8274848427442a7
+plan f9dc1c57f56337b
+plan 1a9eaac5fcff704
+plan f8006424fda496c
+plan 15816a7049ed3eb0
+plan 7f7fcf14b8e9acd
+plan 1ccf98c033040616
+plan 1af6560052d583f8
+plan 1d5689c803660da2
+plan 171d6777ffd1a8dd
+plan 1eb3024c35a1ed50
+plan 29b156a41a43e6f
+plan 50b99e05bbdec78
+plan 1708f9fe666ac2c0
+sum 5a45fb93acb532cd33e6432bbb621145
+sum 6335db19dbf1f15d09644248969d1052
+sum 78de2eb9bdd71d957ad1fbe4c06d5fe0
+sum bad70728e5ae16f8f1cf8806d615510
+sum 8884955adb508c5d4ecd47d96c573aca
+sum dd0fda391f65b142f9dcd5486ddbf77d
+sum d36c39d6b2be9a856c6ff48fef707532
+sum a46c34f42ea59d1cf3b67bd1d644c757
+sum 4c9bc9459209191d6cadf3c5e2c134eb
+sum 68c2c943f5eb76afdd7477e503253987
+sum 2a2f5a2f44aa123dab85113ab310d7da
+sum 98c1b08c02d92ba6d7c7371225904d57
+sum 872ea8f2cb6cc9d57db302d458d909dd
+sum bb38bb58be527d120dcc4414691e5c0e
+sum baed89edae79b422993a197f4f232229
+sum 6ea3cb6b4630b7a3554c2ae90c738f15
+sum 983337af614fdeddb3be6a559f7113b4
+sum 61abd68973dfd361343ce6ef4977579d
+sum 84c12731980d098f3c166414189dd2fb
+sum 8f46284a47df915bf4a39d887e5e420c
+sum 60d25d94e8480fcc7653b5c14640256e
+sum 2e0ea15cfebded94a04604325d92fd6
+sum 3e9c2a61bbd4655480e17137f2b576da
+sum 308abd7beaab092b176aaf30c504b2f7
+sum a53c3a2477f75c7b57e72abd57237049
+sum a38746902777b811acf0456db6c3582
+sum 6b084aaa86a851fa2c4073d4c82332ea
+sum 5762cc0f43d51331cf1db8ef5d0bb4c3
+sum 4e1302a22fc6998ea4ec641333495855
+sum 7f4f133c8fd2d79197a16cfc276722f3
+sum f4c95f8b84e7120e13e7e74f72a46480
+sum 12b947e019e29e9f51a6d6551d948d68
+sum 698753e2f5c4ec1fea3e7f11168ec3ab
+sum 8b7ef30d99e751dc0a68789d0f4e3b
+sum d28e15f303772a328e4b7a602dfb301a
+sum fd85771d1c0dfb577c3ec7b9b2d50c6f
+sum e03f228102f7ade91fb69f5d0590a7b
+sum 5ff71f4f1646dbe3f3d4c02b793877ab
+sum 35bbf808db3450c1fc7632a7211d0179
+sum 9a2f880d9c45fce4ef2ab398b0acf66c
+sum f92a9dd408cba80efe5c3b88cd6f81df
+sum 36ddaf929eba413dbf7e34ba25c648b2
+sum 59407f35feeddaf2b48c99f1948464ec
+sum 9b549247af6b8ca59d33db0d717f81d4
+sum 6d73601fb4b36d75ff3d72171367ccab
+sum d62b33843566682f02194caf06deae81
+sum 9ecfa30834c154021a6b789ad5c8bf4f
+sum 1b8417658458c793fdebe939df79b1a8
+sum e62622058fff865a4a8fb85275eaae0d
+sum 2229e910147b3a30ac3503a9d22dfe28
+sum 4b53cb5ec5982c3a0e33ab2214bb48b
+sum e5a717d1460e0f5e79984c586b9cb575
+sum aa18ac6c85afa2676bdd943d23059400
+sum a20184d101ebe71de9197bc3bc5eb0ea
+sum 12e83d2a5591c0b5c4343017d76d0dd7
+sum c13696a191ee0fd34bf7831521f0476b
+sum 3a61d83ef35b29db8a69731f1060db2b
+sum 9092ec6415db68856749198841dee69f
+sum 2acc53648eed6d663b75ec17190e8f25
+sum 48c9bfa2d1f38426a78b1a0168ef34b0
+sum 18754ed279898cb9a75c8da4a420316e
+sum 3cbacf427f9a81c2801e20b35a7b17bd
+sum a6ed2061083d6e0fe823088e55910481
+calls 1 rows 128
+fixed 7213 segments
+segment 48 2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+segment 32 1 96 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+fixed 7214 cadence 48 1 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+params ModmulRsa4096 modmul_rsa4096 128 16 6 1 5 public
+layout b32 683 bit 3 b128 582 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 4146
+virtual bit 4096 b32 128 bit 4128 b32 129 bit 96 b32 128 bit 96 b32 128 bit 96 b32 128 bit 1248 b32 39 bit 96 b32 3 bit 3 b128 582 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 25 b16 8 b128 4146
+expander some
+entry expandBits 128 b32
+entry reusePassThrough 0 128 b32
+entry expandBits 129 b32
+entry reusePassThrough 128 129 b32
+entry expandBits 3 b32
+entry reusePassThrough 257 3 b32
+entry passThrough 125 b32
+entry expandBits 3 b32
+entry reusePassThrough 385 3 b32
+entry passThrough 125 b32
+entry expandBits 3 b32
+entry reusePassThrough 513 3 b32
+entry passThrough 125 b32
+entry expandBits 39 b32
+entry reusePassThrough 641 39 b32
+entry expandBits 3 b32
+entry reusePassThrough 680 3 b32
+entry controlBits 3
+entry passThrough 582 b128
+entry passThrough 8 b16
+entry passThrough 25 b128
+entry passThrough 8 b16
+entry passThrough 25 b128
+entry passThrough 8 b16
+entry passThrough 25 b128
+entry passThrough 8 b16
+entry passThrough 25 b128
+entry passThrough 8 b16
+entry passThrough 25 b128
+entry passThrough 8 b16
+entry passThrough 25 b128
+entry passThrough 8 b16
+entry passThrough 25 b128
+entry passThrough 8 b16
+entry passThrough 25 b128
+entry passThrough 8 b16
+entry passThrough 25 b128
+entry passThrough 8 b16
+entry passThrough 25 b128
+entry passThrough 8 b16
+entry passThrough 25 b128
+entry passThrough 8 b16
+entry passThrough 4146 b128
+boundaries 0
+bus modmul_rsa4096 permutation 10541 - column:8577 column:8578 column:8579 column:8580 column:8581 column:8582 column:8583 column:8584 column:8585 column:8586 column:8587 column:8588 column:8589 column:8590 column:8591 column:8592 column:8593 column:8594 column:8595 column:8596 column:8597 column:8598 column:8599 column:8600 column:8601 column:8602 column:8603 column:8604 column:8605 column:8606 column:8607 column:8608 column:8609 column:8610 column:8611 column:8612 column:8613 column:8614 column:8615 column:8616 column:8617 column:8618 column:8619 column:8620 column:8621 column:8622 column:8623 column:8624 column:8625 column:8626 column:8627 column:8628 column:8629 column:8630 column:8631 column:8632 column:8633 column:8634 column:8635 column:8636 column:8637 column:8638 column:8639 column:8640 column:8641 column:8642 column:8643 column:8644 column:8645 column:8646 column:8647 column:8648 column:8649 column:8650 column:8651 column:8652 column:8653 column:8654 column:8655 column:8656 column:8657 column:8658 column:8659 column:8660 column:8661 column:8662 column:8663 column:8664 column:8665 column:8666 column:8667 column:8668 column:8669 column:8670 column:8671 column:8672 column:8673 column:8674 column:8675 column:8676 column:8677 column:8678 column:8679 column:8680 column:8681 column:8682 column:8683 column:8684 column:8685 column:8686 column:8687 column:8688 column:8689 column:8690 column:8691 column:8692 column:8693 column:8694 column:8695 column:8696 column:8697 column:8698 column:8699 column:8700 column:8701 column:8702 column:8703 column:8704 column:4096 column:4097 column:4098 column:4099 column:4100 column:4101 column:4102 column:4103 column:4104 column:4105 column:4106 column:4107 column:4108 column:4109 column:4110 column:4111 column:4112 column:4113 column:4114 column:4115 column:4116 column:4117 column:4118 column:4119 column:4120 column:4121 column:4122 column:4123 column:4124 column:4125 column:4126 column:4127 column:4128 column:4129 column:4130 column:4131 column:4132 column:4133 column:4134 column:4135 column:4136 column:4137 column:4138 column:4139 column:4140 column:4141 column:4142 column:4143 column:4144 column:4145 column:4146 column:4147 column:4148 column:4149 column:4150 column:4151 column:4152 column:4153 column:4154 column:4155 column:4156 column:4157 column:4158 column:4159 column:4160 column:4161 column:4162 column:4163 column:4164 column:4165 column:4166 column:4167 column:4168 column:4169 column:4170 column:4171 column:4172 column:4173 column:4174 column:4175 column:4176 column:4177 column:4178 column:4179 column:4180 column:4181 column:4182 column:4183 column:4184 column:4185 column:4186 column:4187 column:4188 column:4189 column:4190 column:4191 column:4192 column:4193 column:4194 column:4195 column:4196 column:4197 column:4198 column:4199 column:4200 column:4201 column:4202 column:4203 column:4204 column:4205 column:4206 column:4207 column:4208 column:4209 column:4210 column:4211 column:4212 column:4213 column:4214 column:4215 column:4216 column:4217 column:4218 column:4219 column:4220 column:4221 column:4222 column:4223 column:8801 column:8802 column:8803 column:8804 column:8805 column:8806 column:8807 column:8808 column:8809 column:8810 column:8811 column:8812 column:8813 column:8814 column:8815 column:8816 column:8817 column:8818 column:8819 column:8820 column:8821 column:8822 column:8823 column:8824 column:8825 column:8826 column:8827 column:8828 column:8829 column:8830 column:8831 column:8832 column:8833 column:8834 column:8835 column:8836 column:8837 column:8838 column:8839 column:8840 column:8841 column:8842 column:8843 column:8844 column:8845 column:8846 column:8847 column:8848 column:8849 column:8850 column:8851 column:8852 column:8853 column:8854 column:8855 column:8856 column:8857 column:8858 column:8859 column:8860 column:8861 column:8862 column:8863 column:8864 column:8865 column:8866 column:8867 column:8868 column:8869 column:8870 column:8871 column:8872 column:8873 column:8874 column:8875 column:8876 column:8877 column:8878 column:8879 column:8880 column:8881 column:8882 column:8883 column:8884 column:8885 column:8886 column:8887 column:8888 column:8889 column:8890 column:8891 column:8892 column:8893 column:8894 column:8895 column:8896 column:8897 column:8898 column:8899 column:8900 column:8901 column:8902 column:8903 column:8904 column:8905 column:8906 column:8907 column:8908 column:8909 column:8910 column:8911 column:8912 column:8913 column:8914 column:8915 column:8916 column:8917 column:8918 column:8919 column:8920 column:8921 column:8922 column:8923 column:8924 column:8925 column:8926 column:8927 column:8928 column:9025 column:9026 column:9027 column:9028 column:9029 column:9030 column:9031 column:9032 column:9033 column:9034 column:9035 column:9036 column:9037 column:9038 column:9039 column:9040 column:9041 column:9042 column:9043 column:9044 column:9045 column:9046 column:9047 column:9048 column:9049 column:9050 column:9051 column:9052 column:9053 column:9054 column:9055 column:9056 column:9057 column:9058 column:9059 column:9060 column:9061 column:9062 column:9063 column:9064 column:9065 column:9066 column:9067 column:9068 column:9069 column:9070 column:9071 column:9072 column:9073 column:9074 column:9075 column:9076 column:9077 column:9078 column:9079 column:9080 column:9081 column:9082 column:9083 column:9084 column:9085 column:9086 column:9087 column:9088 column:9089 column:9090 column:9091 column:9092 column:9093 column:9094 column:9095 column:9096 column:9097 column:9098 column:9099 column:9100 column:9101 column:9102 column:9103 column:9104 column:9105 column:9106 column:9107 column:9108 column:9109 column:9110 column:9111 column:9112 column:9113 column:9114 column:9115 column:9116 column:9117 column:9118 column:9119 column:9120 column:9121 column:9122 column:9123 column:9124 column:9125 column:9126 column:9127 column:9128 column:9129 column:9130 column:9131 column:9132 column:9133 column:9134 column:9135 column:9136 column:9137 column:9138 column:9139 column:9140 column:9141 column:9142 column:9143 column:9144 column:9145 column:9146 column:9147 column:9148 column:9149 column:9150 column:9151 column:9152 emitRank:response
+roots 5769
+plan 183175c68c1069d5
+plan 1d1b7b64ff414bbc
+plan ea568401a7f949
+plan 2ee8c5c446f3354
+plan 1eb5b0d35dab724
+plan d52395cf216c024
+plan 619c7d7a5359ccc
+plan 1ad3358882a81ba2
+plan 10ebab020c44852f
+plan 2897962e583d51d
+plan 1ea6251a22fee10
+plan 14b4b405edc0703
+plan ac342f1b881ff6
+plan d1d1dd83438e9
+plan 1f6e060c94e051db
+plan 1eceeefb518c6ace
+plan 1e2fd7ea0e3883c1
+plan 1d90c0d8cae49cb4
+plan 1cf1a9c78790b5a7
+plan 1c5292b6443cce9a
+plan 1bb37ba500e8e78d
+plan 1b146493bd950080
+plan 1a754d827a411973
+plan 19d6367136ed3266
+plan 19371f5ff3994b59
+plan 1898084eb045644c
+plan 17f8f13d6cf17d3f
+plan 1759da2c299d9632
+plan 16bac31ae649af25
+plan 161bac09a2f5c818
+plan 157c94f85fa1e10b
+plan 14dd7de71c4df9fe
+plan 143e66d5d8fa12f1
+plan 139f4fc495a62be4
+plan 130038b3525244d7
+plan 126121a20efe5dca
+plan 11c20a90cbaa76bd
+plan 1122f37f88568fb0
+plan 1083dc6e4502a8a3
+plan fe4c55d01aec196
+plan f45ae4bbe5ada89
+plan ea6973a7b06f37c
+plan e07802937b30c6f
+plan d686917f45f2562
+plan cc95206b10b3e55
+plan c2a3af56db75748
+plan b8b23e42a63703b
+plan aec0cd2e70f892e
+plan a4cf5c1a3bba221
+plan 9addeb06067bb14
+plan 90ec79f1d13d407
+plan 86fb08dd9bfecfa
+plan 7d0997c966c05ed
+plan 731826b53181ee0
+plan 6926b5a0fc437d3
+plan 5f35448cc7050c6
+plan 5543d37891c69b9
+plan 4b5262645c882ac
+plan 4160f1502749b9f
+plan 376f803bf20b492
+plan 2d7e0f27bcccd85
+plan 238c9e13878e678
+plan 199b2cff524ff6b
+plan fa9bbeb1d1185e
+plan 5b84ad6e7d3151
+plan 1fbc6d9c2b294a43
+plan 1f1d568ae7d56336
+plan 1e7e3f79a4817c29
+plan 1ddf2868612d951c
+plan 82c56717981fcba
+plan 29e8ed958b3f7c1
+plan 314c5ea66808768
+plan 20b8fea7daa4b00
+plan 446f6c592a705b5
+plan 3d7f1e8a93d2b17
+plan 88500ebb6892dd6
+plan 1df307f7df9dc34f
+plan 1a3628c0c0fdc3d8
+plan 134576221137d82a
+plan 6396ca7d05a8297
+plan 6f76a125d9c4b4c
+plan 123cb08edfb74155
+plan 10814caa5991a55c
+plan dff2a2419845311
+plan 1183bee415539e5f
+plan 150853a41122e9ad
+plan cbf3a3db4800e1
+plan 3abcc49513c7850
+plan 18a99087583f9a1e
+plan da754c55f42bbed
+plan 98e8c87437f155c
+sum 462ab27fe8333518afc658046ebbd898
+sum 3471c5e004ce6e31f667fdd37f6357c5
+sum e0801dc3bcc528be41cc4bf550196231
+sum cd0dbeb70e80aabc9a1534145c360697
+sum d9f1c01af77a6af7edbf917b60805cfd
+sum e444066ba6193a0e161f4bcab0b940f4
+sum 7c3b203c6fa245f5aa2a3eafab0f8359
+sum c0df6c0fbb8785ff05843f24cb8695f9
+sum e12b73a608fe6fc4c4e3e3aefa4a37d1
+sum 7eb176bb654c0669baec15a819104dc4
+sum 8926568f77c956c231f445d4347d7bc2
+sum 9ef10c4d64d58ff8db32b1fa23095577
+sum 62590ab6ddcf9bd6d5770623bbad765b
+sum bca6da7866db79c0a2473625a53020cc
+sum f76ec34166af601c81e1fecfac7281e9
+sum 47643f822dd9f3d4e07fd895e061d9b2
+sum d9d8d84ce4a4b176f910c2e191db9b3
+sum e0704251d22d8faae7a27cceac5f7907
+sum a6dced14b24e80dddd4079235e5328bd
+sum c8510aaa6583821491aa0f526316fe4f
+sum 6df40452aaff607a58210e25c3c3d7e3
+sum 682ce0319ffa844a6bb1615ba4dfd5d8
+sum 6cdfd2f70c47808c5955c5badbaf8748
+sum 31b95e140fa188d05689a0dff3935ae9
+sum 60d919a2f294f26b11c521ac0c8d520
+sum b4581f407c51dca56ca92e3f5a14e9a8
+sum 5edc914e592ede961083845182f2d60e
+sum 2c13ed0a2459732f0738fb4af3f14241
+sum a7afe9a6e46f899970006b0e64ab55c3
+sum 6573f41f1e4bea159187c9cce9b20350
+sum fa56e045f963e4bb638c1fdebb3c6c6e
+sum b1037f4c363bdc3d09f30955d9916090
+sum 52abd69f5575cfb8c08fcf53666b821d
+sum c56850d7586b1022fb85c9c5a5be8f94
+sum fbbbe2ebd8da4259dd81d10cf883e16f
+sum e5a9baad10a5ff174a68c86d5514b316
+sum c49feeab9599df78cd1020d6ba41b095
+sum 50835f7862b3bc22ad58bc9979f9d67a
+sum 4195f8ee2c089c356a40284a6b51a77e
+sum 18db3b6728cce0b4b3a0a9d8b32ba5c4
+sum 814b4fdf7909defed8d8322874232a61
+sum 68a07ea9e34cc017d24facf1b9609747
+sum 19efeb2f21e3443cc99debf4e7fe76d1
+sum 5fe4fe5aeacb0831badbdb54cedb1dea
+sum 1081c08ebf7b3d691f796ca609495405
+sum bf397d2b48796639a3de26f622d994c9
+sum 866b6aa8ce3e41fba1ce93e1949bb74e
+sum de00c2bf56944951706cf6d402306498
+sum de9242630e7e6619e5cc06ef779c1d4e
+sum 27626d7911c9c956e028b17edf60e67c
+sum a3db508c1b1a515a196b153107777036
+sum d91ae17ff6e10748c3ad4510a92b1ed7
+sum 5f7912c80f59b4b6cd65de27953640a9
+sum 13b5443259c6e67b5423f3b8754c27b1
+sum 231206109393b759ab3e849c466002fe
+sum e89e7170b511d4bbae1a0b871bab1983
+sum 49dfb39efdb94e6ba330511ea9718df3
+sum 30110d701530d63c35b3e3c917493d22
+sum c3e2a18f721bc1d52b3e19acc0bf56c5
+sum 4596642b9f9d667403a8db986b33c9c9
+sum ca1f43d62005243f9fa95a00b7575419
+sum bba5d7d32ab29a8183463c3c83b91d74
+sum a6fb73396c963d867da7018bf9752349
+sum 4e2fe882e2770c1c5582cc5ff24fda0c
+sum 427f3d78effaec97aaf88fb9618cfeb1
+sum eedca4b61a68902113b485fa629d1980
+sum 51cfad16e267e5988d1662002639caa6
+sum f75e414c6b919518dfed275a33516584
+sum 198ca0e471622c85f3621f9eceb8c5f1
+sum b33bd017e96712ac036773e4c26bcbf3
+sum 5a7774924fe3c15d2d79d5de4d6182b
+sum bcd522acb95fef901a9fe0d2743b4434
+sum f5b4abcc7de4ffb1cbfa26137efc49af
+sum 322571d722024a74d36686b5e92e0d88
+sum 154fcda182d8deb45c7434b64737f828
+sum 4d209a8fac2a99a8c9480a00bbc1d9c6
+sum e6bec63285797781dfd3d77aa593d6ab
+sum 3413a503820d817f4c07e102ae1a77a5
+sum cbff079f3cf45da8959966d0005b8aa3
+sum 62f6b0902834aac59bb8880d49a6307f
+sum 37583538e29a6df0e4f43dae3d2f4159
+sum 9f060706eddd1241767525c2d37b6b25
+sum c6311a143423959be7a30544ad8095d1
+sum ad12eeb5251e06b8c0ba8ee91dd7c5e6
+sum 836c7d69951b902acc664946ece9e961
+sum b1079306fd7cadee677440f2671f3f13
+sum be04fc5079b4bd63bb45387b835661ee
+sum 64c991e68be430036d6fb07521cad51e
+sum fed0c88de88eb45467127dad8d57eb9f
+sum d4458f50654a5c7233ff803fd6aac772
+sum 79aea3681c88855c91f4b0b4815106c3
+calls 1 rows 128
+fixed 10540 segments
+segment 43 2 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+segment 42 1 86 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1
+fixed 10541 cadence 43 1 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+params ModmulPallasP modmul_pallas_p 8 32 2 4 9 fixed 1 992d30ed 94cf91b 224698fc 0 0 0 40000000
+calls 0 rejected Protocol error (modmul_chiplet): a table serves at least one call
+layout b32 71 bit 1 b128 156 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 380
+virtual bit 256 b32 8 bit 256 b32 8 bit 256 b32 8 bit 288 b32 9 bit 960 b32 30 bit 256 b32 8 bit 1 b128 156 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 380
+expander some
+entry expandBits 8 b32
+entry reusePassThrough 0 8 b32
+entry expandBits 8 b32
+entry reusePassThrough 8 8 b32
+entry expandBits 8 b32
+entry reusePassThrough 16 8 b32
+entry expandBits 9 b32
+entry reusePassThrough 24 9 b32
+entry expandBits 30 b32
+entry reusePassThrough 33 30 b32
+entry expandBits 8 b32
+entry reusePassThrough 63 8 b32
+entry controlBits 1
+entry passThrough 156 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 380 b128
+boundaries 0
+bus modmul_pallas_p permutation 2343 - column:256 column:257 column:258 column:259 column:260 column:261 column:262 column:263 column:520 column:521 column:522 column:523 column:524 column:525 column:526 column:527 column:784 column:785 column:786 column:787 column:788 column:789 column:790 column:791 emitRank:response
+roots 928
+plan 229f5a9a84f9062
+plan 125547de6bf1b635
+plan 1a2b6f8d0c03f312
+plan 1c110287247088f9
+plan 1d9b9d189920b3c4
+plan 1b96f5ebfba7d1e4
+plan 84c2e62903456cc
+plan 3972d9464fc1bce
+plan 8de645bbea405db
+plan 11d4de32a45c2e14
+plan 2caa462c587301f
+plan 4b228b80d87de03
+plan 15161f4e07160f2b
+plan 1f304c115840022
+plan 19f7e7251df8f84b
+sum e8a3acca0671ecab68a4138175a3caf9
+sum 90df0568f5ef98c7d7898789ef0a5fb
+sum e38ffc08249d9536395d20b15499b0d7
+sum bed6f1f0262eee747a18a9b17e404dab
+sum ca44ee50393310fd793a0c155318f634
+sum e07623b82e7a6caa16a0f2df47164830
+sum 928caefb907376f1669fcdbd6128ede1
+sum 9688cb5743af28fb82155c564f7102ad
+sum 631b197fa6c2921aaa675ff2b74e79dd
+sum 40219c4f6ccc3a0adba329d8dd673901
+sum ae40bfffbf5bcddf8ded8058b7921724
+sum d411878bbf5fc4989deff75291c52256
+sum 17e2ad81e597684b82b19ee9fdeabc7c
+sum aae810872f8cc80fa01cb7d33dd9ca4e
+sum f90d2e0ecfe9a4e5dc0386fee0b154e
+calls 1 rows 2
+fixed 2343 cadence 1 1 0 1
+calls 3 rows 4
+fixed 2343 cadence 1 3 0 1
+calls 16777216 rows 16777216
+fixed 2343 cadence 1 16777216 0 1
+calls 16777217 rejected Protocol error (modmul_chiplet): the calls need more than 2^24 rows
+params ModmulPallasQ modmul_pallas_q 8 32 2 4 9 fixed 1 8c46eb21 994a8dd 224698fc 0 0 0 40000000
+layout b32 71 bit 1 b128 156 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 380
+virtual bit 256 b32 8 bit 256 b32 8 bit 256 b32 8 bit 288 b32 9 bit 960 b32 30 bit 256 b32 8 bit 1 b128 156 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 8 b32 4 b128 380
+expander some
+entry expandBits 8 b32
+entry reusePassThrough 0 8 b32
+entry expandBits 8 b32
+entry reusePassThrough 8 8 b32
+entry expandBits 8 b32
+entry reusePassThrough 16 8 b32
+entry expandBits 9 b32
+entry reusePassThrough 24 9 b32
+entry expandBits 30 b32
+entry reusePassThrough 33 30 b32
+entry expandBits 8 b32
+entry reusePassThrough 63 8 b32
+entry controlBits 1
+entry passThrough 156 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 8 b128
+entry passThrough 4 b32
+entry passThrough 380 b128
+boundaries 0
+bus modmul_pallas_q permutation 2343 - column:256 column:257 column:258 column:259 column:260 column:261 column:262 column:263 column:520 column:521 column:522 column:523 column:524 column:525 column:526 column:527 column:784 column:785 column:786 column:787 column:788 column:789 column:790 column:791 emitRank:response
+roots 928
+plan 229f5a9a84f9062
+plan 125547de6bf1b635
+plan 1a2b6f8d0c03f312
+plan 1c110287247088f9
+plan 1a0b6426b91e38fd
+plan c51beada155154f
+plan a82737163902a3f
+plan c0b74d7fac90dcf
+plan 147314b3fe761ccb
+plan 185f024e1e3d11ea
+plan 24d675efa1e3d90
+plan 19689b66e0c55c2c
+plan 15161f4e07160f2b
+plan 1f304c115840022
+plan 19f7e7251df8f84b
+sum e8a3acca0671ecab68a4138175a3caf9
+sum 90df0568f5ef98c7d7898789ef0a5fb
+sum e38ffc08249d9536395d20b15499b0d7
+sum bed6f1f0262eee747a18a9b17e404dab
+sum bbf3564bf53fc0df293b6f8cb654e1fd
+sum a42951dbb69bcf54141f54dfe28e4057
+sum 1326413e04f3a4367211606004db79da
+sum 6dc0d93a8ffea544f714bc45b27187f0
+sum 6e5910540786bf224577914ca4dfa900
+sum 3b54825de05a67d50f4192fbd16166eb
+sum d077b89bb355df5513722f1bdb59d8fe
+sum 9daaad1eebf30ba30fc5a5551a82e07e
+sum 17e2ad81e597684b82b19ee9fdeabc7c
+sum aae810872f8cc80fa01cb7d33dd9ca4e
+sum f90d2e0ecfe9a4e5dc0386fee0b154e
+calls 1 rows 2
+fixed 2343 cadence 1 1 0 1
+params FormalModmulPublic formal_modmul_public 0 32 2 1 5 public
+calls 1 rejected Protocol error (modmul_chiplet): operands take 1 to 1024 words
+params FormalModmulPublic formal_modmul_public 1025 32 2 1 5 public
+calls 1 rejected Protocol error (modmul_chiplet): operands take 1 to 1024 words
+params FormalModmulFixed formal_modmul_fixed 4 4 8 4 5 fixed ffffffff ffffffff ffffffff 7fffffff
+calls 1 rejected Protocol error (modmul_chiplet): digits must be 8, 16, 24 or 32 bits
+params FormalModmulFixed formal_modmul_fixed 4 12 8 2 5 fixed ffffffff ffffffff ffffffff 7fffffff
+calls 1 rejected Protocol error (modmul_chiplet): digits must be 8, 16, 24 or 32 bits
+params FormalModmulFixed formal_modmul_fixed 4 48 2 2 5 fixed ffffffff ffffffff ffffffff 7fffffff
+calls 1 rejected Protocol error (modmul_chiplet): digits must be 8, 16, 24 or 32 bits
+params FormalModmulFixed formal_modmul_fixed 4 32 0 4 5 fixed ffffffff ffffffff ffffffff 7fffffff
+calls 1 rejected Protocol error (modmul_chiplet): limbs must be whole words of at most 96 bits
+params FormalModmulFixed formal_modmul_fixed 4 8 1 16 5 fixed ffffffff ffffffff ffffffff 7fffffff
+calls 1 rejected Protocol error (modmul_chiplet): limbs must be whole words of at most 96 bits
+params FormalModmulFixed formal_modmul_fixed 4 32 4 1 5 fixed ffffffff ffffffff ffffffff 7fffffff
+calls 1 rejected Protocol error (modmul_chiplet): limbs must be whole words of at most 96 bits
+params FormalModmulFixed formal_modmul_fixed 4 32 1 4 3 fixed ffffffff ffffffff ffffffff 7fffffff
+calls 1 rejected Protocol error (modmul_chiplet): degree must be odd, from 5 to 13
+params FormalModmulFixed formal_modmul_fixed 4 32 1 4 15 fixed ffffffff ffffffff ffffffff 7fffffff
+calls 1 rejected Protocol error (modmul_chiplet): degree must be odd, from 5 to 13
+params FormalModmulFixed formal_modmul_fixed 4 32 1 4 6 fixed ffffffff ffffffff ffffffff 7fffffff
+calls 1 rejected Protocol error (modmul_chiplet): degree must be odd, from 5 to 13
+params FormalModmulFixed formal_modmul_fixed 4 32 1 0 5 fixed ffffffff ffffffff ffffffff 7fffffff
+calls 1 rejected Protocol error (modmul_chiplet): limbs per row must divide the limb count
+params FormalModmulFixed formal_modmul_fixed 4 32 1 3 5 fixed ffffffff ffffffff ffffffff 7fffffff
+calls 1 rejected Protocol error (modmul_chiplet): limbs per row must divide the limb count
+params FormalModmulFixed formal_modmul_fixed 4 32 1 2 5 fixed ffffffff ffffffff ffffffff 7fffffff
+calls 1 rejected Protocol error (modmul_chiplet): fixed modulus takes one call per row, a public one a limb per row
+params FormalModmulPublic formal_modmul_public 16 32 2 8 5 public
+calls 1 rejected Protocol error (modmul_chiplet): fixed modulus takes one call per row, a public one a limb per row
+params FormalModmulPublic formal_modmul_public 16 32 2 2 5 public
+calls 1 rejected Protocol error (modmul_chiplet): fixed modulus takes one call per row, a public one a limb per row
+params FormalModmulFixed formal_modmul_fixed 4 32 1 4 5 fixed ffffffff ffffffff 7fffffff
+calls 1 rejected Protocol error (modmul_chiplet): fixed modulus takes the operand width
+params FormalModmulFixed formal_modmul_fixed 4 32 1 4 5 fixed 1 0 0 0
+calls 1 rejected Protocol error (modmul_chiplet): a fixed modulus must be at least 2
+params FormalModmulPublic formal_modmul_public 4 16 6 1 5 public
+calls 1 rejected Protocol error (modmul_chiplet): the tail spans fewer columns than one row finalizes
+params FormalModmulPublic formal_modmul_public 32 32 3 1 5 public
+calls 1 rejected Protocol error (modmul_chiplet): column bound overflows 128 bits
+params FormalModmulFixed formal_modmul_fixed 3 32 3 1 5 fixed ffffffff ffffffff 7fffffff
+calls 1 rejected Protocol error (modmul_chiplet): carry bias outruns the exponent table

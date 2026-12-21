@@ -5,8 +5,7 @@
 use hekate_core::errors::{Error, Result};
 use hekate_core::trace::ColumnType;
 use hekate_gadgets::atoms::int_arith::{
-    ModAddLayout, ModReductionLayout, mod_add_scratch_count, mod_reduction_scratch_count,
-    schoolbook_mul_layout,
+    ModAddLayout, ModReductionLayout, mod_reduction_scratch_count, schoolbook_mul_layout,
 };
 use hekate_math::{HardwareField, TowerField};
 use hekate_program::circuit::{Circuit, Col, ColRange};
@@ -89,10 +88,10 @@ impl PolyArithLayout {
         bit_width: usize,
         registers: usize,
         copies: bool,
-    ) -> Self {
+    ) -> Result<Self> {
+        let add = ModAddLayout::new(bit_width, &[q])?;
         let mul = schoolbook_mul_layout(bit_width, bit_width);
         let red = mod_reduction_scratch_count(bit_width, mul.product_width, q);
-        let add = mod_add_scratch_count(bit_width);
 
         let mut next = 0usize;
 
@@ -141,7 +140,7 @@ impl PolyArithLayout {
 
         let copy = copies.then(|| (cx.column(ColumnType::B16), cx.column(ColumnType::Bit)));
 
-        Self {
+        Ok(Self {
             bit_width,
             registers,
             a0,
@@ -194,7 +193,7 @@ impl PolyArithLayout {
             copy,
             red,
             add,
-        }
+        })
     }
 
     pub fn physical(&self, col: Col) -> Result<usize> {

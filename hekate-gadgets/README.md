@@ -8,7 +8,7 @@
 *Copyright (c) 2026 Andrei Kochergin and Oumuamua Labs.*
 
 The base parts of [Hekate](https://oumuamua.dev/hekate), the Rust zero-knowledge proof engine, in two forms.
-Chiplets are tables your program calls over a logUp bus: integer arithmetic, RAM, ROM and the modular exponentiation
+Chiplets are tables your program calls over a logUp bus: integer arithmetic, RAM, ROM and the modular multiplication
 behind RSA. Atoms are constraint helpers that run inside your own table: carry and borrow chains, range checks,
 multiplication and arithmetic modulo a constant.
 
@@ -138,21 +138,17 @@ fn below_q(rows: usize) -> errors::Result<CircuitProgram<F>> {
 
     let value = bits(Coefficients::VALUE, 12);
 
-    // range_check checks no bit: the value's bits are checked here
-    for &bit in &value {
-        cs.assert_boolean(bit);
-    }
-
     // value < q on every row
-    range_check(cs, &value, &bits(Coefficients::BORROW, 11), Q);
+    range_check(cs, &value, &bits(Coefficients::BORROW, 11), &[Q]);
 
     cx.compile()
 }
 ```
 
-`range_check` subtracts the value from q − 1 bit by bit and pins the last borrow to zero, which holds exactly when the
-value is below q. The value's bits fix every borrow bit, and the trace fills `BORROW` with the borrows out of bits 0
-to 10 on every row.
+`range_check` subtracts the value from q − 1 bit by bit and pins the last borrow to zero, which holds
+exactly when the value is below q. The value's bits fix every borrow bit, and the trace fills `BORROW`
+with the borrows out of bits 0 to 10 on every row. The value sits in `Bit` columns, which the commitment
+binds to 0 or 1. A value whose bits come from a wider column needs `assert_boolean` on each bit.
 
 ## Documentation
 
@@ -160,7 +156,7 @@ to 10 on every row.
 - [Cryptographic Chiplets: chiplets and atoms](https://oumuamua.dev/hekate/docs/basics/cryptographic-chiplets#gadgets-chiplets-and-atoms):
   which form to use, and what each costs
 - [logUp Buses](https://oumuamua.dev/hekate/docs/basics/logup-buses): what the bus between a host and a chiplet checks
-- [RSA-2048 PKCS#1 v1.5 Verification](https://oumuamua.dev/primitives/signatures/rsa): the modexp chiplet at work
+- [RSA-2048 PKCS#1 v1.5 Verification](https://oumuamua.dev/primitives/signatures/rsa): the modmul chiplet at work
 - [API reference](https://docs.rs/hekate-gadgets)
 
 ## License

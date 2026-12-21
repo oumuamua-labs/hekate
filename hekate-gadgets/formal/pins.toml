@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Andrei Kochergin <andrei@oumuamua.dev>
+# SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
+# SPDX-License-Identifier: AGPL-3.0-only
+
+# The source of each crate the transcriptions cite: this workspace's, at the same commit, with
+# `formal_cross`, the `hekate` crate's test whose allocation the cross-check repeats, at its root.
+
+[crates]
+hekate_gadgets = { path = ".." }
+hekate_program = { path = "../../hekate-program" }
+formal_cross = { root = "../../hekate/tests/formal_cross/main.rs" }

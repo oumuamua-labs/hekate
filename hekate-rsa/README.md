@@ -7,13 +7,13 @@
 
 *Copyright (c) 2026 Andrei Kochergin and Oumuamua Labs.*
 
-RSA-2048 PKCS#1 v1.5 signature verification in zero knowledge for [Hekate](https://oumuamua.dev/hekate), the Rust
-zero-knowledge proof engine. `Pkcs1Statement` proves `s^65537 mod N == PKCS1-v1_5(H)` for a 2048-bit modulus, `H`
-chained over committed block words with FIPS 180-4 §5.1.1 padding left to the caller. `N` is public, the signature
-and the message are witness.
+RSA PKCS#1 v1.5 signature verification in zero knowledge for [Hekate](https://oumuamua.dev/hekate), the Rust
+zero-knowledge proof engine. `RsaVerifier` proves that `s^e mod N` equals the RFC 8017 §9.2 encoding of a SHA-256
+digest, for 2048, 3072 and 4096-bit moduli and any odd public exponent from 3. A host table requests each check with
+the modulus and digest words, and the signature stays in the witness.
 
-The host table chains SHA-256 one block per row and requests two chiplets over the logUp bus: modexp from
-`hekate-gadgets` and the compression function from `hekate-sha2`.
+A driver table raises the signature to `e` by square-and-multiply through the modular multiplication table of
+`hekate-gadgets`, 17 products for e = 65537 and 2 for e = 3, and compares the result with the encoding.
 
 ## ⚠️ Security Warning
 
@@ -22,58 +22,97 @@ This crate has not been independently audited and may contain bugs and security 
 ## Usage
 
 ```bash
-cargo add hekate-rsa hekate-sha2 hekate-core hekate-math hekate-program
+cargo add hekate-rsa hekate-core hekate-math hekate-program
 ```
 
-A PKCS#1 v1.5 statement for one RSA-2048 signature over `message`:
+One RSA-2048 check with e = 65537, publishing the modulus and the digest:
 
 ```rust
 use hekate_core::errors;
 use hekate_core::trace::ColumnTrace;
-use hekate_math::Block256;
-use hekate_program::{ProgramInstance, ProgramWitness};
-use hekate_rsa::Pkcs1Statement;
-use hekate_sha2::{ROUNDS, pad_message};
+use hekate_math::{Block256, TowerField};
+use hekate_program::FixedShape;
+use hekate_program::circuit::{Circuit, CircuitProgram, Col};
+use hekate_program::define_columns;
+use hekate_rsa::verifier::{self, RSA_2048};
+use hekate_rsa::{RsaInput, RsaVerifier};
 
 type F = Block256;
 
-fn pkcs1(
-    message: &[u8],
+define_columns! {
+    HostColumns {
+        MODULUS: [B32; 64],
+        DIGEST: [B32; 8],
+        SEL: Bit,
+    }
+}
+
+fn verify(
     modulus: &[u32; 64],
     signature: &[u32; 64],
-) -> errors::Result<(
-    Pkcs1Statement,
-    ProgramInstance<F>,
-    ProgramWitness<F, ColumnTrace>,
-)> {
-    let blocks = pad_message(message).len();
+    digest: &[u32; 8],
+) -> errors::Result<(CircuitProgram<F>, Vec<ColumnTrace>)> {
+    // One RSA-2048 check with e = 65537
+    let rsa = RsaVerifier::new(RSA_2048, 65537, 1)?;
 
-    // SHA-256 rounds per chiplet row
-    let rounds_per_row = 2;
+    // The driver and modmul traces, which hold the signature
+    let traces = rsa.trace(&[RsaInput {
+        modulus,
+        signature,
+        digest,
+    }])?;
 
-    // Blocks, rounds per row, the SHA-256 table height and the host height
-    let statement = Pkcs1Statement::new(
-        blocks,
-        rounds_per_row,
-        (blocks * ROUNDS / rounds_per_row).next_power_of_two(),
-        blocks.next_power_of_two().max(2),
-    )?;
+    let mut cx = Circuit::<F>::new("Host", 2)?;
 
-    // Public: the modulus N
-    let instance = statement.instance(modulus);
+    let host = cx.schema(&HostColumns::build_layout());
 
-    // Private: the message and the signature
-    let witness = statement.witness(message, modulus, signature)?;
+    let sel = host.at(HostColumns::SEL);
 
-    Ok((statement, instance, witness))
+    // SEL is 1 on the request row
+    cx.fix(
+        sel,
+        FixedShape::Cadence {
+            stride: 1,
+            count: 1,
+            origin: 0,
+            values: vec![F::ONE],
+        },
+    );
+
+    // The request carries the modulus words, then the digest words
+    let modulus_cols = (0..64).map(|i| host.at(HostColumns::MODULUS + i));
+    let digest_cols = (0..8).map(|i| host.at(HostColumns::DIGEST + i));
+    let request: Vec<Col> = modulus_cols.chain(digest_cols).collect();
+
+    cx.call(&verifier::service(&RSA_2048), &request, sel)?;
+
+    // Public: the modulus and the digest
+    for &col in &request {
+        cx.publish(col, 0);
+    }
+
+    // The idle row's words are pinned to zero
+    let cs = cx.cs();
+    let idle = cs.one() + cs.col(sel.index());
+
+    for &col in &request {
+        cs.assert_zero_when(idle, cs.col(col.index()));
+    }
+
+    // The RSA tables; only the request bus meets the host
+    cx.attach_namespaced("rsa", rsa.defs()?, &[RSA_2048.bus_id])?;
+
+    Ok((cx.compile()?, traces))
 }
 ```
 
-`modulus` and `signature` are 64 little-endian 32-bit limbs. The prover takes
-`statement.program()`, `instance` and `witness`; the verifier takes the program and `instance`.
+`modulus` and `signature` are 64 little-endian 32-bit limbs, and `digest` holds the SHA-256 state words from `H[0]`.
+The host trace holds the modulus and digest words on row 0 with `SEL` set, the instance publishes them in that order,
+and `traces` are the chiplet traces in `defs()` order.
 
-[`rsa_pkcs1.rs`](https://github.com/oumuamua-labs/hekate/blob/main/hekate/examples/rsa_pkcs1.rs) runs RSA-2048 with
-SHA-256 end to end.
+A host that keeps the message secret computes the digest in its own table.
+[`rsa_pkcs1.rs`](https://github.com/oumuamua-labs/hekate/blob/main/hekate/examples/rsa_pkcs1.rs) chains SHA-256 over
+the message blocks that way, for RSA-2048 with e = 65537 or 3, RSA-3072 and RSA-4096, picked by `--key`.
 
 ## Documentation
 

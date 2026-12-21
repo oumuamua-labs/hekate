@@ -8,7 +8,8 @@ use hekate_core::errors;
 use hekate_core::ligero::LinearChallenges;
 use hekate_crypto::DefaultHasher;
 use hekate_crypto::transcript::Transcript;
-use hekate_gadgets::{IntArithmeticChiplet, ModexpChiplet, RamChiplet, RomChiplet};
+use hekate_gadgets::chiplets::modmul::{PALLAS_P, PALLAS_Q, RSA_2048, RSA_3072, RSA_4096};
+use hekate_gadgets::{IntArithmeticChiplet, ModmulChiplet, ModmulParams, RamChiplet, RomChiplet};
 use hekate_keccak::KeccakChiplet;
 use hekate_math::{Block256, Flat, HardwareField, TowerField};
 use hekate_pqc::mldsa::{MlDsaChiplet, MlDsaParams};
@@ -75,10 +76,11 @@ fn shipped_tables() -> Vec<Snapshot> {
                 .and_then(|c| c.def())
                 .map(|d| vec![d]),
         ),
-        (
-            "ModexpChiplet",
-            ModexpChiplet::new().and_then(|c| c.def()).map(|d| vec![d]),
-        ),
+        ("ModmulRsa2048", modmul(RSA_2048)),
+        ("ModmulRsa3072", modmul(RSA_3072)),
+        ("ModmulRsa4096", modmul(RSA_4096)),
+        ("ModmulPallasP", modmul(PALLAS_P)),
+        ("ModmulPallasQ", modmul(PALLAS_Q)),
         ("ML-DSA-44", dsa(MlDsaParams::ML_DSA_44)),
         ("ML-DSA-65", dsa(MlDsaParams::ML_DSA_65)),
         ("ML-DSA-87", dsa(MlDsaParams::ML_DSA_87)),
@@ -94,6 +96,10 @@ fn dsa(params: MlDsaParams) -> errors::Result<Vec<ChipletDef<F>>> {
 
 fn kem(params: MlKemParams) -> errors::Result<Vec<ChipletDef<F>>> {
     MlKemChiplet::<F>::new(params, &KEM_CALLS)?.defs()
+}
+
+fn modmul(params: ModmulParams) -> errors::Result<Vec<ChipletDef<F>>> {
+    Ok(vec![ModmulChiplet::new(params, 1)?.def()?])
 }
 
 /// Record over `def`'s AST, bus specs and fixed pins with

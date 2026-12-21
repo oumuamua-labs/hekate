@@ -29,7 +29,8 @@ the multiplicities with which the endpoints emit each key sum to zero,
 and each `Lookup` bus balances position by position. In characteristic
 two, with selectors of 0 and 1, a multiplicity counts modulo two, as it
 does in the sums the verifier checks. On an ordered bus each key carries
-its rank, and balance pairs the `t`-th request with the `t`-th response.
+its rank, and `response_of_request` in `Hekate/Pairing.lean` proves that
+every request emitted once meets a response row carrying its key.
 
 `Hekate/Air/` states each rule in its own file, citing the verifier code
 it is read from, and `Sat.lean` gathers the rules over a whole program.
@@ -65,6 +66,15 @@ the bounded sets, times the number of candidate traces the roots fix at the
 radius in force. `HekateTests/Accepted.lean` meets every field of `Accepted` at
 once for a two-table program, which shows that the hypothesis can hold.
 
+## Proving a chiplet
+
+Hosts trust chiplets' answers only as far as proofs reach their own
+requests. Each chiplet's package proves one theorem about its table,
+that the key of every response row of nonzero multiplicity has the
+chiplet's property, such as holding products reduced modulo M. Under
+`Sat`, `request_answers` turns that theorem into the same property of
+every key the host requests once on the bus, the fact the host relies on.
+
 ## What it assumes
 
 The prover is the adversary and picks the traces, the public values and
@@ -81,7 +91,9 @@ the hash, and the faithfulness of each transcription to the code it cites.
 
 The theorems speak of hekate only while each transcription matches
 the code it cites and each proof rests on Lean's kernel alone.
-`./check.sh` holds both through these checks in order.
+`./check.sh` holds both through the checks below, the first three in
+order and the rest at once. Naming jobs runs only those after the first
+three, and `./check.sh cross` runs step 7 with its planted controls.
 
 1. `tools/escape_scan.py` refuses every construct that
    escapes the kernel or runs code while the model builds.
@@ -99,9 +111,9 @@ the code it cites and each proof rests on Lean's kernel alone.
    nothing, in Lean's kernel and in nanoda, an independent one.
 7. `tools/Cross.lean` runs `Sat` and the transcript's order against
    hekate's own preflight and verifier, on the known answers in `data/` from
-   four programs that together reach every rule and every branch of that order.
-8. `tools/controls.sh` plants a fault for each
-   check and requires that check to catch it.
+   five programs that together reach every rule and every branch of that order.
+8. `tools/controls.sh` plants a fault for each check of the tools and
+   `check.sh` for each check of step 7, and every check must catch its fault.
 
 `formal/` is one Lake package, `hekate`, versioned with the crates it
 transcribes and requiring Mathlib alone. Its Lean toolchain is the one
@@ -111,7 +123,7 @@ hekate-math by the lock's checksum, and the gate's scripts run on Python 3.11.4 
 
 ## The known answers
 
-The files in `data/` record what hekate's code does on the four cross-check
+The files in `data/` record what hekate's code does on the five cross-check
 programs, and the test `formal_cross` of the `hekate` crate, run under its feature
 `transcript-trace`, fails when the code stops doing it, naming the first line that
 differs. They change only with a code change made on purpose, in these steps.
@@ -128,7 +140,7 @@ differs. They change only with a code change made on purpose, in these steps.
      --features transcript-trace --test formal_cross
    ```
 
-3. Read `git diff formal/data/` and check that
+3. Read the diff of every file the run rewrote and check that
    every changed line follows from that change.
 4. Run `./check.sh` from `formal/`. If the verifier now checks less
    than `Sat` states, or draws a challenge before what it must follow,
