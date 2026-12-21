@@ -143,6 +143,31 @@ instance [DecidableEq F] (ast : ConstraintAst F) (T : ℕ → ℕ → F) (height
   inferInstanceAs (Decidable (∀ r, r < height → ∀ i ∈ ast.roots,
     (ast.values (ProgramCell.read T height r))[i]?.getD 0 = 0))
 
+/-- Arenas whose roots take equal values, root by root, on every reading of the cells. -/
+def SameRoots (a b : ConstraintAst F) : Prop :=
+  ∀ read : ProgramCell → F, a.roots.map (fun i => (a.values read)[i]?.getD 0) =
+    b.roots.map (fun i => (b.values read)[i]?.getD 0)
+
+/-- Arenas with the same roots vanish on the same traces. -/
+theorem SameRoots.holds_iff {a b : ConstraintAst F} (h : a.SameRoots b) (T : ℕ → ℕ → F)
+    (height : ℕ) : a.Holds T height ↔ b.Holds T height := by
+  unfold Holds
+  refine forall_congr' fun r => imp_congr_right fun _ => ?_
+  have hab := h (ProgramCell.read T height r)
+  constructor
+  · intro ha
+    have hall : ∀ v ∈ b.roots.map (fun i => (b.values (ProgramCell.read T height r))[i]?.getD 0),
+        v = 0 := by
+      rw [← hab]
+      exact List.forall_mem_map.mpr ha
+    exact List.forall_mem_map.mp hall
+  · intro hb
+    have hall : ∀ v ∈ a.roots.map (fun i => (a.values (ProgramCell.read T height r))[i]?.getD 0),
+        v = 0 := by
+      rw [hab]
+      exact List.forall_mem_map.mpr hb
+    exact List.forall_mem_map.mp hall
+
 section Values
 
 variable (read : ProgramCell → F)

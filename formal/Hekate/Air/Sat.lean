@@ -167,6 +167,17 @@ instance (t : Table) (P : ℕ → ℕ → GF256) (n : ℕ) (pub : List GF256) :
       t.boundaries ∧
     List.Forall (fun f => f.Holds (t.virtualTrace P) n) t.fixed))
 
+/-- Tables that share every field but the arena, with roots of equal value. -/
+def SameRoots (t u : Table) : Prop :=
+  ∃ ast, u = { t with ast } ∧ t.ast.SameRoots ast
+
+/-- Tables with the same roots hold on the same traces. -/
+theorem SameRoots.holds_iff {t u : Table} (h : t.SameRoots u) (P : ℕ → ℕ → GF256) (n : ℕ)
+    (pub : List GF256) : t.Holds P n pub ↔ u.Holds P n pub := by
+  obtain ⟨ast, rfl, hr⟩ := h
+  unfold Holds
+  exact and_congr_right fun _ => and_congr_left fun _ => hr.holds_iff _ _
+
 /-- The table declares the virtual columns its expander makes and reads below them: `TableShape`
 holds `num_columns` to the virtual layout and `RingSwitchPlan::new` its claims to `num_columns`,
 `next_row_reads` refuses an arena cell past them, and `BusFraction::new` a bus column. -/
