@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use hekate_core::config::Config;
 use hekate_core::errors;
@@ -59,28 +59,38 @@ pub struct Edit {
 /// Under `HEKATE_FORMAL_WRITE=1` it rewrites the file and fails.
 pub fn check(case: Case) {
     let rendered = render(&case);
-    let path = data_dir().join(format!("{}.txt", case.name));
 
+    check_file(
+        &data_dir().join(format!("{}.txt", case.name)),
+        &rendered,
+        GUIDE,
+    );
+}
+
+/// Fails unless the committed file at `path` holds `rendered`.
+/// Under `HEKATE_FORMAL_WRITE=1` it rewrites the file and fails.
+pub fn check_file(path: &Path, rendered: &str, guide: &str) {
     if std::env::var(WRITE).as_deref() == Ok("1") {
-        let before = std::fs::read_to_string(&path).unwrap_or_default();
-        std::fs::write(&path, &rendered).unwrap();
+        let before = std::fs::read_to_string(path).unwrap_or_default();
+        std::fs::write(path, rendered).unwrap();
 
-        match first_moved(&before, &rendered) {
+        match first_moved(&before, rendered) {
             Some((line, old, new)) => panic!(
                 "{}:{line}: rewritten from `{old}` to `{new}`; \
-                 read `git diff -- formal/data` before committing",
+                 read `git diff -- {}` before committing",
+                path.display(),
                 path.display(),
             ),
             None => panic!("{}: rewritten unchanged; {WRITE}=1 fails", path.display()),
         }
     }
 
-    let committed = std::fs::read_to_string(&path)
-        .unwrap_or_else(|e| panic!("{}: {e}; {GUIDE}", path.display()));
+    let committed = std::fs::read_to_string(path)
+        .unwrap_or_else(|e| panic!("{}: {e}; {guide}", path.display()));
 
-    if let Some((line, old, new)) = first_moved(&committed, &rendered) {
+    if let Some((line, old, new)) = first_moved(&committed, rendered) {
         panic!(
-            "{}:{line}: committed `{old}`, the code writes `{new}`; {GUIDE}",
+            "{}:{line}: committed `{old}`, the code writes `{new}`; {guide}",
             path.display(),
         );
     }
@@ -114,6 +124,14 @@ pub fn word(salt: u64, row: usize) -> u64 {
         .wrapping_mul(0x9E37_79B9_7F4A_7C15)
         .wrapping_add(salt.wrapping_mul(0xD1B5_4A32_D192_ED03))
         .rotate_left(23)
+}
+
+pub fn coords256(x: Block256) -> String {
+    let [lo, hi] = x.0;
+    match hi {
+        0 => format!("{lo:x}"),
+        _ => format!("{hi:x}{lo:032x}"),
+    }
 }
 
 pub fn fill_fixed(
@@ -405,6 +423,7 @@ fn set_cell(witness: &mut ProgramWitness<F>, edit: &Edit) {
     let column = &mut trace.columns[edit.col];
     let ty = column.column_type();
     let v = edit.value;
+
     assert!(
         fits(ty, v),
         "edit of table {} column {} row {}: {v:#x} overflows {ty:?}",
@@ -443,14 +462,6 @@ fn clone_witness(witness: &ProgramWitness<F>) -> ProgramWitness<F> {
 
     ProgramWitness::new(copy(&witness.trace))
         .with_chiplets(witness.chiplet_traces.iter().map(copy).collect())
-}
-
-fn coords256(x: Block256) -> String {
-    let [lo, hi] = x.0;
-    match hi {
-        0 => format!("{lo:x}"),
-        _ => format!("{hi:x}{lo:032x}"),
-    }
 }
 
 fn hex(bytes: &[u8]) -> String {
