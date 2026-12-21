@@ -13,22 +13,11 @@ public import Mathlib.FieldTheory.Finite.Basic
 /-!
 # The exponent form
 
-The modmul chiplet checks integer arithmetic as products of powers of a field element `G`, and
-such a product fixes the sum of its exponents only modulo the order of `G`. This file proves
-that the `G` of `ExpBasis::new` has the largest order possible, 2¹²⁸ − 1, which makes two
-powers agree exactly when their exponents agree modulo 2¹²⁸ − 1 (`generator_pow_eq_pow_iff`).
-
-`ExpBasis::new` takes `G` from `primitive_element`, which tests candidates from 2⁶⁴ on
-against the primes of `GROUP_ORDER_PRIMES`. The kernel runs that search on coordinates, as
-`Hekate.Air.Rank` does, and finds 2⁶⁴ + 2 (`primitiveElement_eq`). The tested primes are
-all the primes of 2¹²⁸ − 1 (`groupOrder_eq_prod`), and a candidate that passes each of
-them has full order (`orderOf_generator`). The chiplet builds its powers from the table
-`ExpBasis::new` fills by squaring, whose slot `i` holds G^(2^i) (`powTable_getElem`), and
-from factors 1 + b·(x + 1), which are x^b on a bit `b` (`bitFactor_eq`).
-
-With these, the modmul proof reads a product of factors over a word's bits as `G` raised to
-the word's value, and an equation between two such products as a congruence of integers
-modulo 2¹²⁸ − 1, in GF(2²⁵⁶) where the verifier evaluates it (`generator256_pow_eq_pow_iff`).
+The modmul chiplet checks integer arithmetic as products of powers of one field element `G`, and
+such products fix the sum of their exponents only modulo the order of `G`. This file proves that
+the `G` of `ExpBasis::new` has the largest order possible, 2¹²⁸ − 1, which makes two powers agree
+exactly when their exponents agree modulo 2¹²⁸ − 1 (`generator_pow_eq_pow_iff`), in GF(2²⁵⁶)
+where the verifier evaluates them (`generator256_pow_eq_pow_iff`).
 -/
 
 @[expose] public section
