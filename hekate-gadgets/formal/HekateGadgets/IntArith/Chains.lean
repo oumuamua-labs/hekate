@@ -10,24 +10,11 @@ public import Mathlib.Algebra.CharP.Two
 /-!
 # Carry and borrow chains
 
-The atoms of `int_arith` check integer arithmetic in a binary field, where the sum of two
-cells is their exclusive or and says nothing of the integers they hold. An atom reads each
-integer from the cells of its binary expansion and constrains it one bit position at a time,
-and a verifier that accepts a trace learns only that these constraints vanish. The atoms are
-sound only if vanishing constraints force the intended equation between the integers, and
-this file proves that they do for the chains of positions the atoms are assembled from.
-
-`chain` transcribes the code's `chain`. At each position one root sets the result bit to the
-exclusive or of the operand bits and the carry in, and another sets the carry out to their
-majority, or to the borrow out for a subtraction. On bits the two roots of a position make its
-result and carry cells bits and give `a + b + c_in = r + 2·c_out` in the integers (`add_step`), or
-`a + 2·w_out = r + b + w_in` for a subtraction (`sub_step`), and induction joins the positions.
-
-The result is `chain_add` for an addition and `chain_sub` for a subtraction. When the operand
-cells are bits and every root vanishes, every result and carry cell is a bit as well, and
-`a + b + c_in = r + 2ⁿ·c_out` over `n` positions, or `a + 2ⁿ·w_out = r + b + w_in` for a
-subtraction. The range check, both multiplications and the two modular atoms of `int_arith`
-are assembled from such chains, and their proofs in this package apply these two theorems.
+The atoms of `int_arith` check integer arithmetic in binary fields, where the sum of two cells is
+their exclusive or and says nothing of the integers they hold. They build it from chains that
+constrain one bit position at a time, and `chain_add` and `chain_sub` prove that on operand bits
+vanishing roots force `a + b + c_in = r + 2ⁿ·c_out`, or `a + 2ⁿ·w_out = r + b + w_in` for
+subtraction. Both multiplications and the two modular atoms apply these two theorems.
 -/
 
 @[expose] public section
@@ -64,6 +51,16 @@ def chain (subtract : Bool) : Option R → List R → List R → List R → List
     (c + if subtract then borrowOut a b cin else carryOut a b cin) ::
     chain subtract (some c) as bs rs cs
   | _, _, _, _, _ => []
+
+/-- `hekate_gadgets::atoms::int_arith::add_carry_chain`, `chain` adding with no carry in. -/
+abbrev addCarryChain : List R → List R → List R → List R → List R := chain false none
+
+/-- `hekate_gadgets::atoms::int_arith::add_carry_chain_with_carry_in`, `chain` adding from `cin`. -/
+abbrev addCarryChainWithCarryIn (cin : R) : List R → List R → List R → List R → List R :=
+  chain false (some cin)
+
+/-- `hekate_gadgets::atoms::int_arith::sub_borrow_chain`, `chain` subtracting with no borrow in. -/
+abbrev subBorrowChain : List R → List R → List R → List R → List R := chain true none
 
 end Transcription
 
@@ -111,11 +108,6 @@ theorem value_lt : ∀ {xs : List GF256}, (∀ x ∈ xs, IsBit x) → value xs <
     have ih := value_lt fun y hy => h y (List.mem_cons_of_mem x hy)
     rw [value, List.length_cons, pow_succ]
     omega
-
-theorem inVal_le_one {cin : Option GF256} (h : InBit cin) : inVal cin ≤ 1 := by
-  cases cin with
-  | none => exact Nat.zero_le 1
-  | some c => exact toNat_le_one h
 
 /-- On bits, the two roots of one addition position make the sum and carry
 cells bits and give `a + b + c_in = r + 2·c_out` in the integers. -/
@@ -238,5 +230,111 @@ theorem chain_sub :
       rw [pow_succ', mul_assoc]
       generalize 2 ^ as.length * inVal (lastCarry (some w) ws) = borrows at hrest ⊢
       omega
+
+section Pad
+
+variable {R : Type*} [Zero R]
+
+/-- `xs` cut or padded with zeros to `w` cells, as the atoms
+read `bits.get(k)` and the zero constant past the end. -/
+def padTo (w : ℕ) (xs : List R) : List R := (List.range w).map fun k => xs.getD k 0
+
+theorem length_padTo (w : ℕ) (xs : List R) : (padTo w xs).length = w := by simp [padTo]
+
+theorem padTo_zero (xs : List R) : padTo 0 xs = [] := rfl
+
+theorem padTo_succ_cons (w : ℕ) (x : R) (xs : List R) :
+    padTo (w + 1) (x :: xs) = x :: padTo w xs := by
+  simp only [padTo, List.range_succ_eq_map, List.map_cons, List.map_map, List.getD_cons_zero]
+  congr 1
+
+theorem padTo_succ_nil (w : ℕ) : padTo (w + 1) ([] : List R) = 0 :: padTo w [] := by
+  simp only [padTo, List.range_succ_eq_map, List.map_cons, List.map_map, List.getD_nil]
+  congr 1
+
+theorem padTo_eq_take_append : ∀ (w : ℕ) (xs : List R),
+    padTo w xs = xs.take w ++ List.replicate (w - xs.length) 0
+  | 0, xs => by
+    simp only [padTo_zero, List.take_zero, Nat.zero_sub, List.replicate_zero, List.nil_append]
+  | w + 1, [] => by
+    simp only [padTo_succ_nil, padTo_eq_take_append w [], List.take_nil, List.nil_append,
+      List.length_nil, Nat.sub_zero, List.replicate_succ]
+  | w + 1, x :: xs => by
+    simp only [padTo_succ_cons, padTo_eq_take_append w xs, List.take_succ_cons, List.length_cons,
+      Nat.add_sub_add_right, List.cons_append]
+
+end Pad
+
+theorem value_append :
+    ∀ (xs ys : List GF256), value (xs ++ ys) = value xs + 2 ^ xs.length * value ys
+  | [], ys => by simp [value]
+  | x :: xs, ys => by
+    rw [List.cons_append, value, value, value_append xs ys, List.length_cons, pow_succ]
+    ring
+
+theorem value_replicate_zero : ∀ n, value (List.replicate n (0 : GF256)) = 0
+  | 0 => rfl
+  | n + 1 => by rw [List.replicate_succ, value, value_replicate_zero n, toNat_zero]
+
+theorem value_eq_zero_of_forall : ∀ {ys : List GF256}, (∀ y ∈ ys, y = 0) → value ys = 0
+  | [], _ => rfl
+  | y :: ys, h => by
+    simp only [value, h y List.mem_cons_self, toNat_zero,
+      value_eq_zero_of_forall fun z hz => h z (List.mem_cons_of_mem y hz)]
+
+theorem isBit_padTo {xs : List GF256} (h : ∀ x ∈ xs, IsBit x) (w : ℕ) :
+    ∀ x ∈ padTo w xs, IsBit x := by
+  intro x hx
+  obtain ⟨k, -, rfl⟩ := List.mem_map.mp hx
+  rw [List.getD_eq_getElem?_getD]
+  cases hk : xs[k]? with
+  | none => exact Or.inl rfl
+  | some y => exact h y (List.mem_of_getElem? hk)
+
+/-- On bits, the cut or padded list holds the value modulo `2^w`. -/
+theorem value_padTo : ∀ {xs : List GF256}, (∀ x ∈ xs, IsBit x) →
+    ∀ w, value (padTo w xs) = value xs % 2 ^ w
+  | _, _, 0 => by rw [padTo_zero, value, pow_zero, Nat.mod_one]
+  | [], _, w + 1 => by
+    rw [padTo_succ_nil]
+    simp only [value]
+    rw [value_padTo (xs := []) (by simp) w]
+    simp [value, toNat_zero]
+  | x :: xs, h, w + 1 => by
+    have hx := toNat_le_one (h x List.mem_cons_self)
+    rw [padTo_succ_cons]
+    simp only [value]
+    rw [value_padTo (fun y hy => h y (List.mem_cons_of_mem x hy)) w]
+    have hmod := Nat.mod_lt (value xs) (Nat.two_pow_pos w)
+    have hlt : toNat x + 2 * (value xs % 2 ^ w) < 2 ^ w * 2 := by
+      generalize value xs % 2 ^ w = r at hmod ⊢
+      generalize 2 ^ w = P at hmod ⊢
+      omega
+    have key : (toNat x + 2 * value xs) % (2 ^ w * 2) = toNat x + 2 * (value xs % 2 ^ w) := by
+      conv_lhs => rw [← Nat.div_add_mod (value xs) (2 ^ w)]
+      rw [show toNat x + 2 * (2 ^ w * (value xs / 2 ^ w) + value xs % 2 ^ w) =
+        toNat x + 2 * (value xs % 2 ^ w) + 2 ^ w * 2 * (value xs / 2 ^ w) by ring,
+        Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt hlt]
+    rw [pow_succ, key]
+
+/-- On bits whose value is below `2^w`, the cut or padded list holds the same value. -/
+theorem value_padTo_of_lt {xs : List GF256} (h : ∀ x ∈ xs, IsBit x) {w : ℕ}
+    (hlt : value xs < 2 ^ w) : value (padTo w xs) = value xs := by
+  rw [value_padTo h, Nat.mod_eq_of_lt hlt]
+
+/-- When every cell past `w` is zero, the cut or padded list holds the same value. -/
+theorem value_padTo_of_drop {xs : List GF256} {w : ℕ} (h : ∀ y ∈ xs.drop w, y = 0) :
+    value (padTo w xs) = value xs := by
+  conv_rhs => rw [← List.take_append_drop w xs]
+  rw [padTo_eq_take_append, value_append, value_append, value_replicate_zero,
+    value_eq_zero_of_forall h]
+
+theorem isBit_of_padTo {xs : List GF256} {w : ℕ} (hpad : ∀ y ∈ padTo w xs, IsBit y)
+    (h : ∀ y ∈ xs.drop w, y = 0) : ∀ y ∈ xs, IsBit y := by
+  intro y hy
+  rw [← List.take_append_drop w xs, List.mem_append] at hy
+  rcases hy with hy | hy
+  · exact hpad y (by rw [padTo_eq_take_append]; exact List.mem_append_left _ hy)
+  · exact Or.inl (h y hy)
 
 end HekateGadgets.IntArith

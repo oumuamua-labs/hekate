@@ -42,7 +42,7 @@ section Transcription
 
 variable {R : Type*} [Add R] [Mul R] [Zero R] [One R]
 
-/-- Constant cell of one minuend bit, `cs.one()` or `cs.constant(F::ZERO)`. -/
+/-- Constant cell of one minuend bit, `cs.one()` or the zero constant. -/
 def constCell (b : Bool) : R := if b then 1 else 0
 
 /-- Borrow roots against constant minuend cells, each borrow out tied to
