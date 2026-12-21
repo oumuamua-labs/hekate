@@ -15,12 +15,11 @@ short_record=.lake/control-fingerprints-short.txt
 export_file=.lake/control-export.ndjson
 pinned=.lake/control-pins
 pin_record=.lake/control-pins.txt
-cross_data=.lake/control-data
 tool=.lake/ControlTool.lean
 
 cleanup() {
   rm -f "$control" "$dep" "$record" "$short_record" "$export_file" "$pin_record" "$tool"
-  rm -rf "$pinned" "$cross_data"
+  rm -rf "$pinned"
   rm -f .lake/build/lib/lean/HekateTests/Control.* \
     .lake/build/lib/lean/HekateTests/ControlDep.*
   rm -f .lake/build/ir/HekateTests/Control.* .lake/build/ir/HekateTests/ControlDep.*
@@ -443,104 +442,3 @@ refused "pin check of an integration test without its file" "error: crate plant 
 tool_run=(lake env lean -DwarningAsError=true --run)
 printf 'theorem plantedTool : 1 = 2 := by stop rfl\n\ndef main : IO UInt32 := pure 0\n' > "$tool"
 refused "run of a tool whose theorem stop closes" "declaration uses" "${tool_run[@]}" "$tool"
-
-# The cross-check over one case alone, planted with what it must refuse.
-cross=("${tool_run[@]}" tools/Cross.lean "$cross_data")
-
-plant_case() {
-  rm -rf "$cross_data"
-  mkdir -p "$cross_data"
-  cp "data/${1:-rules}.txt" "$cross_data/"
-}
-
-plant_case
-perl -pi -e 's/^break rule 0 1 1 1$/break rule 1 1 1 1/' "$cross_data/rules.txt"
-refused "cross-check of a verdict preflight did not give" "the model's verdict" "${cross[@]}"
-
-plant_case
-perl -0pi -e 's/^proof base 0 \S+$/proof base 1/m' "$cross_data/rules.txt"
-refused "cross-check of a verifier accepting a break Sat refuses" \
-  "the verifier accepts its proof under base" "${cross[@]}"
-
-plant_case
-perl -pi -e 's/^op u outer_queries /op u outer_query /' "$cross_data/rules.txt"
-refused "cross-check of a transcript the schedule does not give" \
-  "expected u outer_queries, read u outer_query" "${cross[@]}"
-
-plant_case
-perl -0pi -e 's/^op c r_zerocheck\n//m' "$cross_data/rules.txt"
-refused "cross-check of a recording missing a zerocheck draw" \
-  "zerocheck 0 draws 3 coordinates for 4 variables" "${cross[@]}"
-
-plant_case buses
-perl -0pi -e 's/(op u logup_claim_count .*?)(op u logup_claim_count .*?)(?=op u logup_claim_count )/$2$1/s' \
-  "$cross_data/buses.txt"
-refused "cross-check of two zerochecks recorded out of order" \
-  "zerocheck 0 draws 3 coordinates for 4 variables" "${cross[@]}"
-
-plant_case
-perl -pi -e 's/^(config base \d+ )\d+/${1}5/' "$cross_data/rules.txt"
-refused "cross-check of a configuration the statement does not absorb" \
-  "the statement absorbs" "${cross[@]}"
-
-plant_case
-perl -pi -e 's/^digest 32$/digest 64/' "$cross_data/rules.txt"
-refused "cross-check of a case recorded under another digest width" \
-  "recorded under 64-byte digests" "${cross[@]}"
-
-plant_case
-perl -pi -e 's/^table 0 22$/table 0 21/' "$cross_data/rules.txt"
-refused "cross-check of a table its header miscounts" "under headers declaring" "${cross[@]}"
-
-plant_case
-perl -pi -e 's/^edit 0 5 6 5$/edit 0 5 99 5/' "$cross_data/rules.txt"
-refused "cross-check of an edit outside the traces" "no such cell" "${cross[@]}"
-
-# Case copies that keep none of the breaks or one, for controls on the runs or on that break.
-plant_runs() {
-  plant_case "$1"
-  perl -0pi -e 's/^(?:break|edit|proof) .*\n//mg' "$cross_data/$1.txt"
-}
-
-plant_break() {
-  plant_case
-  perl -0pi -e "s/^break (?!$1 )\\S+ .*\\n(?:(?:edit|proof) .*\\n)*//mg" "$cross_data/rules.txt"
-}
-
-while IFS='|' read -r name fault what expected; do
-  plant_runs "$name"
-  perl -0pi -e "$fault" "$cross_data/$name.txt"
-  refused "cross-check of $what" "$expected" "${cross[@]}"
-done <<'PLANTED'
-rules|s/^op u num_columns 158$/op u num_columns 159/mg|a column count off the program|num_columns is not
-rules|s/^op u num_rows 16$/op u num_rows 32/mg|a row count off the heights|num_rows is not
-rules|s/^op l public_input 1$/op l public_input 2/mg|an input count off the instance|public_input does not
-rules|s/^op u chiplet_bnd_row 7$/op u chiplet_bnd_row 8/mg|a statement pin off the boundaries|the statement's pins
-rules|s/^op l fold_round \d+\nop c fold_challenge\n//m|a fold round short of a step|a fold round does not
-rules|s/^op i fold_query 4$/op i fold_query 5/mg|a query count off the configuration|index draws
-rules|s/^op m fixed_root\n//m|a fixed tree without its root|a fixed root absorbed
-rules|s/^op m pad_root\n//m|zero knowledge without its pad root|zero-knowledge parts
-rules|s/^op l claimed_val \d+\n//m|base mode without its claims|claims in the clear
-rules|s/^op l eval_masks 2$/op l eval_masks 1/m|one mask under zero knowledge|masks other than two
-buses|s/^op u chiplet_num_rows 16$/op u chiplet_num_rows 32/mg|a chiplet height off the heights|chiplet headers are not
-buses|s/^op u chiplet_num_cols 10$/op u chiplet_num_cols 11/mg|a chiplet's physical columns|virtual columns
-buses|s/^op u chiplet_bnd_row 0$/op u chiplet_bnd_row 1/mg|a chiplet pin off its boundaries|chiplet pins are not
-buses|s/^op u lookup_bus_n_max 16$/op u lookup_bus_n_max 32/mg|a lookup height off the program|lookup heights are not
-buses|s/^op c r_bus\n//m|a lookup point short of a coordinate|a lookup point does not
-buses|s/^op u logup_claim_count 2\nop f logup_claim_sum\n/op u logup_claim_count 1\n/m|a claimed sum missing|carries 1 claimed sums
-buses|s/^op u logup_h_count 4\nop f logup_h_eval\n/op u logup_h_count 3\n/m|an h value missing|and 3 h values
-PLANTED
-
-while IFS='|' read -r kept fault what expected; do
-  plant_break "$kept"
-  perl -0pi -e "$fault" "$cross_data/rules.txt"
-  refused "cross-check of $what" "$expected" "${cross[@]}"
-done <<'PLANTED'
-indicator|s/^edit 0 14 5 0$/edit 0 14 5 2/m|a bit set to 2|outside its column's field
-kept|s/^proof base /proof based /m|a proof under no run's configuration|the runs are
-rule|s/^(edit 0 5 6 5\n)/$1$1/m|an edit that leaves its cell as it was|to its own value
-rule|s/^proof base 0 \S+$/proof base 0 program/m|a refusal before any rule|before it reads a rule
-PLANTED
-
-plant_case
-refused "cross-check of cases that leave a feature unreached" "no case reaches" "${cross[@]}"

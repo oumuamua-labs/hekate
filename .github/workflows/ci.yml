@@ -29,11 +29,17 @@ jobs:
       pqc: ${{ steps.f.outputs.pqc }}
       hekate: ${{ steps.f.outputs.hekate }}
       formal: ${{ steps.f.outputs.formal }}
-      pins: ${{ steps.f.outputs.pins }}
+      gates: ${{ steps.g.outputs.gates }}
       fuzz: ${{ steps.f.outputs.fuzz }}
       workspace: ${{ steps.f.outputs.workspace }}
     steps:
       - uses: actions/checkout@v5
+      - name: List the formal gates
+        id: g
+        run: |
+          gates=$(git ls-files 'formal/check.sh' '*/formal/check.sh' | python3 -I -c \
+            'import json, sys; print(json.dumps([p.rsplit("/", 1)[0] for p in sys.stdin.read().split()]))')
+          echo "gates=$gates" >> "$GITHUB_OUTPUT"
       - uses: dorny/paths-filter@v3
         id: f
         with:
@@ -173,17 +179,7 @@ jobs:
               - 'Cargo.lock'
             formal:
               - 'formal/**'
-              - 'hekate-keccak/formal/**'
-              - '.github/workflows/ci.yml'
-            pins:
-              - 'formal/**'
-              - 'hekate-keccak/**'
-              - 'hekate-crypto/**'
-              - 'hekate-core/**'
-              - 'hekate-program/**'
-              - 'hekate-sdk/**'
-              - 'hekate-verifier/**'
-              - 'Cargo.lock'
+              - '*/formal/**'
               - '.github/workflows/ci.yml'
             fuzz:
               - 'fuzz/**'
@@ -336,10 +332,14 @@ jobs:
         run: cargo nextest run -p ${{ matrix.crate }} ${{ matrix.test_args }}
 
   formal:
-    name: Formal gate
+    name: Formal gate ${{ matrix.gate }}
     needs: changes
     if: needs.changes.outputs.formal == 'true'
     runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: ${{ fromJSON(needs.changes.outputs.gates) }}
     defaults:
       run:
         shell: bash
@@ -357,43 +357,34 @@ jobs:
           tar -xzf elan.tar.gz
           ./elan-init -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Restore the Lean builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            formal/.lake/build
+            */formal/.lake/build
+          key: lean-build-${{ matrix.gate }}-${{ hashFiles('formal/lean-toolchain', 'formal/lake-manifest.json', 'formal/**/*.lean', '*/formal/**/*.lean') }}
+          restore-keys: lean-build-${{ matrix.gate }}-
       - name: Fetch Mathlib's build
         working-directory: formal
         run: lake exe cache get
       - name: Gate
-        working-directory: formal
+        working-directory: ${{ matrix.gate }}
         run: ./check.sh
-      - name: Gates of the crates' packages
-        run: |
-          # Each crate with a formal/ package, which the formal filter above names too.
-          gates=(hekate-keccak/formal/check.sh)
-          found=$(git ls-files '*/formal/check.sh')
-          if [[ $found != "$(printf '%s\n' "${gates[@]}")" ]]; then
-            echo "::error::crate gates in the tree: ${found//$'\n'/ }; listed here: ${gates[*]}"
-            exit 1
-          fi
-          for gate in "${gates[@]}"; do
-            echo "::group::$gate"
-            "./$gate"
-            echo "::endgroup::"
-          done
 
   pins:
     name: Formal pins
-    needs: changes
-    if: needs.changes.outputs.pins == 'true'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - name: Fetch the locked crates
         run: cargo fetch --locked
-      - name: Pins of the model
-        working-directory: formal
-        run: python3 -I tools/pins.py check pins.txt pins.toml .
-      - name: Pins of the crates' packages
-        working-directory: hekate-keccak/formal
-        run: python3 -I ../../formal/tools/pins.py check pins.txt pins.toml .
+      - name: Pins of every formal package
+        run: |
+          for package in $(git ls-files 'formal/pins.txt' '*/formal/pins.txt' | xargs -n1 dirname); do
+            (cd "$package" && python3 -I "$GITHUB_WORKSPACE/formal/tools/pins.py" check pins.txt pins.toml .)
+          done
 
   fuzz:
     name: Fuzz target

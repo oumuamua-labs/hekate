@@ -59,8 +59,8 @@ and the kernel checks every step from `table blocks` and `permute` on.
 
 The theorem speaks of the chiplet only while the transcription matches
 the code it cites and the proof rests on Lean's kernel alone. `./check.sh`
-holds both through these checks in order, steps 1, 2 and 4 to 7 by the
-tools of `../../formal/tools`, whose controls run in the root's gate.
+holds both through these checks, steps 1 to 4 in order and the rest at once,
+by the tools of `../../formal/tools`, whose controls run in the root's gate.
 
 1. The escape scan refuses every construct that escapes
    the kernel or runs code while the package builds.

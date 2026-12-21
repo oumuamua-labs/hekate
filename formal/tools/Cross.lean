@@ -11,11 +11,11 @@ import Hekate.Transcript.Schedule
 /-!
 # The cross-check
 
-`lake env lean --run tools/Cross.lean data`, from `formal/` after `lake build`, holds the model to
-hekate's code on the cases `formal_cross` writes, each program read from the bytes its id hashes.
-`Sat` must agree with preflight on each kind of rule and with the verifier on every proof, and
-`scheduleOps` must give the operations the verifier records. Any feature of the model no case
-reaches fails the run, and no theorem rests on the run, which Lean's interpreter decides.
+`lake env lean --run tools/Cross.lean data data/*.txt`, from `formal/` after `lake build`, holds
+the model to hekate's code on the cases `formal_cross` writes, each program read from the bytes
+its id hashes. `Sat` must agree with preflight on each kind of rule and with the verifier on every
+proof, and `scheduleOps` must give the operations the verifier records. Any feature no case of
+`data` reaches fails the run, and no theorem rests on the run, which Lean's interpreter decides.
 -/
 
 open Hekate Hekate.Transcript CrossData
@@ -819,7 +819,8 @@ def required : List String :=
 
 /-! ## The run -/
 
-def checkCase (text : String) : Except String (String × List String) := do
+/-- The case `text` records, with the program its preimage decodes to and its heights. -/
+def decodeCase (text : String) : Except String (Case × Program × Heights) := do
   let c ← parseCase text
   unless c.digest = digestBytes do
     throw s!"{c.name}: recorded under {c.digest}-byte digests, where the cross-check reads \
@@ -829,32 +830,45 @@ def checkCase (text : String) : Except String (String × List String) := do
   let some π := stream.program
     | throw s!"{c.name}: the preimage decodes to no program"
   let some main := c.heights.head? | throw s!"{c.name}: no heights"
-  let h : Heights := ⟨main, c.heights.tail⟩
-  checkTraces c π h
+  return (c, π, ⟨main, c.heights.tail⟩)
+
+/-- Features the case reaches with its program,
+its breaks and its runs, each run held to the schedule. -/
+def caseFeatures (c : Case) (π : Program) (h : Heights) : Except String (List String) := do
   let mut features := programFeatures π h ++ c.breaks.toList.flatMap breakFeatures
   for r in c.runs do
     features := features ++ runFeatures (← checkRun c π h r)
+  return features
+
+/-- Checks case `text` whole, its traces and breaks against `Sat`, then its runs. -/
+def checkCase (text : String) : Except String String := do
+  let (c, π, h) ← decodeCase text
+  checkTraces c π h
+  discard <| caseFeatures c π h
   let count (n : ℕ) (what : String) := s!"{n} {what}{if n = 1 then "" else "s"}"
-  return (s!"{c.name}: Sat on {count c.tables.size "table"} and {count c.breaks.size "break"}, \
-    schedule on {count c.runs.size "config"}", features)
+  return s!"{c.name}: Sat on {count c.tables.size "table"} and {count c.breaks.size "break"}, \
+    schedule on {count c.runs.size "config"}"
 
-end Cross
-
-def main (args : List String) : IO UInt32 := do
-  let dir : System.FilePath := args.headD "data"
+/-- Refuses the cases of directory `dir` when together they leave some feature of
+the model unreached, their runs held to the schedule and their traces left unchecked. -/
+def checkCoverage (dir : System.FilePath) : IO (Except String String) := do
   let files := ((← dir.readDir).map (·.path)).filter (·.extension == some "txt")
   let mut features : List String := []
   for file in files.qsort (·.toString < ·.toString) do
-    match Cross.checkCase (← IO.FS.readFile file) with
-    | .ok (line, fs) =>
-      IO.println line
-      features := features ++ fs
-    | .error e =>
-      IO.eprintln s!"cross-check: {file}: {e}"
-      return 1
-  let missing := Cross.required.filter (!features.contains ·)
+    match decodeCase (← IO.FS.readFile file) >>= fun (c, π, h) => caseFeatures c π h with
+    | .ok fs => features := features ++ fs
+    | .error e => return .error s!"{file}: {e}"
+  let missing := required.filter (!features.contains ·)
   unless missing.isEmpty do
-    IO.eprintln s!"cross-check: no case reaches {missing}"
-    return 1
-  IO.println s!"cross-check: {files.size} cases reach all {Cross.required.length} features"
-  return 0
+    return .error s!"no case reaches {missing}"
+  return .ok s!"{files.size} cases reach all {required.length} features"
+
+/-- Checks the case file `path` whole, or the coverage of the cases in directory `path`. -/
+def checkUnit (path : System.FilePath) : IO (Except String String) := do
+  if ← path.isDir then checkCoverage path
+  else return checkCase (← IO.FS.readFile path)
+
+end Cross
+
+def main (args : List String) : IO UInt32 :=
+  runChecks Cross.checkUnit args
