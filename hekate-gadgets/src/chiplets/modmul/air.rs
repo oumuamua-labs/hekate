@@ -723,18 +723,20 @@ fn single(b: &mut Builder<'_, '_, '_>, c: &SingleCols) {
             }
         }
 
-        for (i, steps) in k.fixed_steps.iter().enumerate() {
-            let Some(j) = col.checked_sub(g.limb_digits * i) else {
-                break;
-            };
+        if let Some(reduction) = &c.reduction {
+            for (i, steps) in k.fixed_steps.iter().enumerate() {
+                let Some(j) = col.checked_sub(g.limb_digits * i) else {
+                    break;
+                };
 
-            if j < g.q_digits && !steps.is_empty() {
-                items.extend((0..g.q_digit_bits(j)).map(|s| {
-                    Item::Factor(Factor {
-                        bit: here(c.q.bit(g.digit * j + s)),
-                        step: Step::Const(steps[s]),
-                    })
-                }));
+                if j < g.q_digits && !steps.is_empty() {
+                    items.extend((0..g.q_digit_bits(j)).map(|s| {
+                        Item::Factor(Factor {
+                            bit: here(reduction.q.bit(g.digit * j + s)),
+                            step: Step::Const(steps[s]),
+                        })
+                    }));
+                }
             }
         }
 
@@ -753,36 +755,16 @@ fn single(b: &mut Builder<'_, '_, '_>, c: &SingleCols) {
         b.chain(head, items, Out::Check(out));
     }
 
-    let width = g.width();
+    match &c.reduction {
+        Some(reduction) => {
+            bound(b, &c.r, &reduction.borrow);
 
-    for t in 0..width {
-        let a = (g.r_max[t / 32] >> (t % 32)) & 1;
-
-        let carry_in = match t {
-            0 => Lin::zero(),
-            _ => Lin::cell(here(c.borrow.bit(t - 1))),
-        };
-
-        let carry_out = match t + 1 < width {
-            true => Lin::cell(here(c.borrow.bit(t))),
-            false => Lin::zero(),
-        };
-
-        let minuend = Lin::constant(Block128::from(u128::from(a ^ 1))).plus(&carry_in);
-        let subtrahend = Lin::cell(here(c.r.bit(t))).plus(&carry_in);
-
-        b.product(
-            &carry_out.plus(&carry_in),
-            &[minuend, subtrahend],
-            &[],
-            Phase::Row,
-            Assign::None,
-        );
+            b.spare(&reduction.q, g.q_bits);
+            b.spare(&c.carry, (g.columns - 1) * g.carry_bits);
+            b.spare(&reduction.borrow, g.width() - 1);
+        }
+        None => b.spare(&c.carry, (g.columns - 1) * g.carry_bits),
     }
-
-    b.spare(&c.q, g.q_bits);
-    b.spare(&c.carry, (g.columns - 1) * g.carry_bits);
-    b.spare(&c.borrow, width - 1);
 }
 
 fn systolic(b: &mut Builder<'_, '_, '_>, c: &SystolicCols) {
@@ -984,6 +966,36 @@ fn shifted(b: &mut Builder<'_, '_, '_>, shift: &Shift, stride: usize, hold: &Lin
         b.product(
             &Lin::zero(),
             &[hold.clone(), moved],
+            &[],
+            Phase::Row,
+            Assign::None,
+        );
+    }
+}
+
+fn bound(b: &mut Builder<'_, '_, '_>, r: &Words, borrow: &Words) {
+    let g = b.geometry;
+    let width = g.width();
+
+    for t in 0..width {
+        let a = (g.r_max[t / 32] >> (t % 32)) & 1;
+
+        let carry_in = match t {
+            0 => Lin::zero(),
+            _ => Lin::cell(here(borrow.bit(t - 1))),
+        };
+
+        let carry_out = match t + 1 < width {
+            true => Lin::cell(here(borrow.bit(t))),
+            false => Lin::zero(),
+        };
+
+        let minuend = Lin::constant(Block128::from(u128::from(a ^ 1))).plus(&carry_in);
+        let subtrahend = Lin::cell(here(r.bit(t))).plus(&carry_in);
+
+        b.product(
+            &carry_out.plus(&carry_in),
+            &[minuend, subtrahend],
             &[],
             Phase::Row,
             Assign::None,
