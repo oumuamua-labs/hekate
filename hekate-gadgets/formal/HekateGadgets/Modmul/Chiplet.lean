@@ -488,6 +488,7 @@ structure SystolicCols where
   bIn : Flag
   last : Flag
   emit : Flag
+  idle : Flag
 
 /-- The committed columns of either shape (`hekate_gadgets::chiplets::modmul::layout::Cols`). -/
 inductive Cols where
@@ -570,7 +571,8 @@ def declare (g : Geometry) (c : Circ) : Cols × Circ :=
     let (bIn, c) := flag c
     let (last, c) := flag c
     let (emit, c) := flag c
-    (.systolic ⟨y, q, x, r, m, carry, borrow, bIn, last, emit⟩, c)
+    let (idle, c) := flag c
+    (.systolic ⟨y, q, x, r, m, carry, borrow, bIn, last, emit, idle⟩, c)
 
 end Decl
 
@@ -779,6 +781,19 @@ def spare (w : Words) (used : ℕ) (s : State) : State :=
       (here (w.bit (32 * word + t)), 2 ^ t)
     s.push ⟨⟨0, terms⟩, .linear⟩) s
 
+/-- `l` cut into groups of four, the last one shorter, as `take(4)` cuts it. -/
+def quads {α : Type} : List α → List (List α)
+  | a :: b :: c :: d :: rest => [a, b, c, d] :: quads rest
+  | [] => []
+  | short => [short]
+
+/-- Roots that hold `words` at zero where `gate` is one, four words to a root as the coordinates
+of one GF(2¹²⁸) element over GF(2³²) (`hekate_gadgets::chiplets::modmul::air::Builder::pin`). -/
+def pin (gate : Lin) (words : List Lin) (s : State) : State :=
+  (quads words).foldl (fun s quad =>
+    let packed := quad.zipIdx.foldl (fun acc (w, i) => acc.plus (w.scaled (2 ^ (32 * i)))) Lin.zero
+    product Lin.zero [gate, packed] [] s) s
+
 def mapState {α β : Type} (f : α → State → β × State) : List α → State → List β × State
   | [], s => ([], s)
   | a :: as, s =>
@@ -822,8 +837,9 @@ def singleBorrow (g : Geometry) (r borrow : Words) (t : ℕ) (s : State) : State
   let subtrahend := (Lin.cell (here (r.bit t))).plus carryIn
   product (carryOut.plus carryIn) [minuend, subtrahend] [] s
 
-/-- Roots of tables whose calls take one row each, which check every column of x · y = M · q + r,
-and r < M when the table reduces (`hekate_gadgets::chiplets::modmul::air::single`). -/
+/-- Roots of tables whose calls take one row each, which check every column
+of x · y = M · q + r, r < M when the table reduces, and x = y = 0 on a row
+without a call (`hekate_gadgets::chiplets::modmul::air::single`). -/
 def single (g : Geometry) (k : Consts) (c : SingleCols) (s : State) : State :=
   let (frob, s) := mapState (fun i s =>
     frobeniusChain g ((List.range (g.limbBits i)).map fun t => here (c.x.bit (g.limb * i + t)))
@@ -836,13 +852,15 @@ def single (g : Geometry) (k : Consts) (c : SingleCols) (s : State) : State :=
   let s := (List.range g.columns).foldl (fun s col =>
     chain g k [(gamma k (gammas.getD col none)).scaled k.kappa] (singleItems g k c frob col)
       (.check (frobGamma k (gammas.getD (col + 1) none))) s) s
-  match c.reduction with
-  | some red =>
-    let s := (List.range g.width).foldl (fun s t => singleBorrow g c.r red.borrow t s) s
-    let s := spare red.q g.qBits s
-    let s := spare c.carry ((g.columns - 1) * g.carryBits) s
-    spare red.borrow (g.width - 1) s
-  | none => spare c.carry ((g.columns - 1) * g.carryBits) s
+  let s := match c.reduction with
+    | some red =>
+      let s := (List.range g.width).foldl (fun s t => singleBorrow g c.r red.borrow t s) s
+      let s := spare red.q g.qBits s
+      let s := spare c.carry ((g.columns - 1) * g.carryBits) s
+      spare red.borrow (g.width - 1) s
+    | none => spare c.carry ((g.columns - 1) * g.carryBits) s
+  pin ((Lin.const 1).plus (Lin.cell (here c.emit.col)))
+    ((c.x.cols ++ c.y.cols).map fun col => Lin.cell (here col)) s
 
 /-- Slot `j` of a row under the systolic shape. A low slot closes column `j` of the row's limb
 against r's digit and the carries, and a higher one hands its partial product to the next row. -/
@@ -886,8 +904,17 @@ def shifted (sh : Shift) (stride : ℕ) (hold : Lin) (s : State) : State :=
       | none => Lin.zero
     product Lin.zero [hold, (Lin.cell (next col)).plus source] [] s) s
 
-/-- Roots of tables whose calls span several rows, which check x · y = M · q + r one limb of x
-and M per row, and r < M (`hekate_gadgets::chiplets::modmul::air::systolic`). -/
+/-- The words `systolic` holds at zero on the first row of a block
+without a call, M's lowest word plus one first, then the rest of M,
+x, y, r and q (`hekate_gadgets::chiplets::modmul::air::systolic`). -/
+def idleWords (c : SystolicCols) : List Lin :=
+  c.m.cols.zipIdx.map (fun (col, i) =>
+      if i = 0 then (Lin.cell (here col)).plus (Lin.const 1) else Lin.cell (here col)) ++
+    (c.x.cols ++ c.y.cols ++ c.r.cols ++ c.q.cols).map fun col => Lin.cell (here col)
+
+/-- Roots of tables whose calls span several rows, which check x · y = M · q + r one
+limb of x and M per row, r < M, and M = 1 with x = y = r = q = 0 on the first row of
+a block without a call (`hekate_gadgets::chiplets::modmul::air::systolic`). -/
 def systolic (g : Geometry) (k : Consts) (c : SystolicCols) (s : State) : State :=
   let m := g.limbDigits
   let carried := g.slots - m
@@ -919,6 +946,7 @@ def systolic (g : Geometry) (k : Consts) (c : SystolicCols) (s : State) : State 
   let s := [c.x, c.r, c.m].foldl (fun s sh => shifted sh g.limbWords hold s) s
   let s := spare c.q g.qBits s
   let s := spare c.carry (2 * m * g.carryBits) s
+  let s := pin (Lin.cell (here c.idle.col)) (idleWords c) s
   let gate := here c.last.col
   let one := Lin.const 1
   let produced (j : ℕ) : Lin := match uOut.getD (j + m) none with
@@ -1037,8 +1065,9 @@ def emit (roots : List Root) : ConstraintAst GF256 :=
 
 /-! ## The table -/
 
-/-- Pinned selectors (`hekate_gadgets::chiplets::modmul::fix_selectors`), emit on each call's
-first row and, when calls span several rows, last on every slot's last row, partial slots too. -/
+/-- Pinned selectors (`hekate_gadgets::chiplets::modmul::fix_selectors`), emit on
+each call's first row and, when calls span several rows, last on every slot's last
+row, partial slots too, and idle on the first row of every slot without a call. -/
 def fixSelectors (g : Geometry) (cols : Cols) (calls rows : ℕ) : List FixedColumn :=
   match cols with
   | .single c => [⟨c.emit.col, .cadence 1 calls 0 [1]⟩]
@@ -1047,9 +1076,14 @@ def fixSelectors (g : Geometry) (cols : Cols) (calls rows : ℕ) : List FixedCol
     let whole := rows / per
     let rest := rows % per
     let closing (len : ℕ) : List GF256 := List.replicate (len - 1) 0 ++ [1]
+    let opening (len : ℕ) : List GF256 := 1 :: List.replicate (len - 1) 0
     let last : FixedShape := if rest = 0 then .cadence per whole 0 (closing per)
       else .segments [⟨per, whole, 0, closing per⟩, ⟨rest, 1, whole * per, closing rest⟩]
-    [⟨c.last.col, last⟩, ⟨c.emit.col, .cadence per calls 0 (1 :: List.replicate (per - 1) 0)⟩]
+    let idle : FixedShape :=
+      if rest = 0 then .cadence per (whole - calls) (calls * per) (opening per)
+      else .segments [⟨per, whole - calls, calls * per, opening per⟩,
+        ⟨rest, 1, whole * per, opening rest⟩]
+    [⟨c.last.col, last⟩, ⟨c.emit.col, .cadence per calls 0 (opening per)⟩, ⟨c.idle.col, idle⟩]
 
 /-- Endpoint `hekate_program::permutation::Service::respond` builds on the schema of
 `hekate_gadgets::chiplets::modmul::service`, which answers each call on its emit row. -/

@@ -331,6 +331,9 @@ theorem carry_spec (g : Geometry) (k : Consts) (w : Words) (offset : ℕ) (s : S
 theorem le_spare (w : Words) (used : ℕ) (s : State) : s.Le (spare w used s) :=
   foldl_le _ (fun _ _ => le_push _ _) _ s
 
+theorem le_pin (gate : Lin) (words : List Lin) (s : State) : s.Le (pin gate words s) :=
+  foldl_le _ (fun _ _ => le_push _ _) _ s
+
 /-! ## Calls of one row -/
 
 /-- The first phase of `single`, the powers (G^xᵢ)^(2^s) of x's limbs that y's bits select. -/
@@ -360,11 +363,12 @@ def singleColumns (g : Geometry) (k : Consts) (c : SingleCols) (s : State) : Sta
     (singleGammas g k c (singleFrobs g c s).2).1) (singleGammas g k c (singleFrobs g c s).2).2
 
 theorem single_eq (g : Geometry) (k : Consts) (c : SingleCols) (s : State) :
-    single g k c s = match c.reduction with
+    single g k c s = pin ((Lin.const 1).plus (Lin.cell (here c.emit.col)))
+      ((c.x.cols ++ c.y.cols).map fun col => Lin.cell (here col)) (match c.reduction with
       | some red => spare red.borrow (g.width - 1) (spare c.carry
           ((g.columns - 1) * g.carryBits) (spare red.q g.qBits ((List.range g.width).foldl
             (fun s t => singleBorrow g c.r red.borrow t s) (singleColumns g k c s))))
-      | none => spare c.carry ((g.columns - 1) * g.carryBits) (singleColumns g k c s) := rfl
+      | none => spare c.carry ((g.columns - 1) * g.carryBits) (singleColumns g k c s)) := rfl
 
 theorem singleFrobs_spec (g : Geometry) (hd : 0 < g.digit) (c : SingleCols) (s : State) :
     s.Le (singleFrobs g c s).2 ∧ (singleFrobs g c s).1.length = g.limbs ∧
@@ -491,6 +495,7 @@ theorem singleBorrows_spec (g : Geometry) (r borrow : Words) (s : State) :
 theorem singleColumns_le (g : Geometry) (k : Consts) (c : SingleCols) (s : State) :
     (singleColumns g k c s).Le (single g k c s) := by
   rw [single_eq]
+  refine State.Le.trans ?_ (le_pin _ _ _)
   cases c.reduction with
   | some red =>
     exact (singleBorrows_spec (fun _ => 0) g c.r red.borrow _).1.trans ((le_spare _ _ _).trans
@@ -559,6 +564,7 @@ def systolicFinish (g : Geometry) (k : Consts) (c : SystolicCols) (ins : ℕ × 
   let s := [c.x, c.r, c.m].foldl (fun s sh => shifted sh g.limbWords hold s) s
   let s := spare c.q g.qBits s
   let s := spare c.carry (2 * m * g.carryBits) s
+  let s := pin (Lin.cell (here c.idle.col)) (idleWords c) s
   let gate := here c.last.col
   let one := Lin.const 1
   let s := (List.range carried).foldl (fun s j =>
@@ -609,6 +615,7 @@ structure SystolicFinishEqs (g : Geometry) (k : Consts) (c : SystolicCols)
       (Lin.cell (next p.1)).plus (match sh.cols[p.2 + g.limbWords]? with
         | some src => Lin.cell (here src)
         | none => Lin.zero)] []).eval read
+  idle : ∃ s, Vanish read (pin (Lin.cell (here c.idle.col)) (idleWords c) s).roots
   uNext : ∀ j < g.slots - g.limbDigits, (next (ins.1 + j)).eval read =
     (here c.last.col).eval read *
       ((Lin.const 1).eval read + (systolicProduced g uOut j).eval read) +
@@ -669,7 +676,8 @@ theorem systolicFinish_spec (g : Geometry) (k : Consts) (c : SystolicCols)
       (Lin.cell (next col)).plus (Lin.cell (here col))] [] s) s4 with hs5
   set s6 := [c.x, c.r, c.m].foldl (fun s sh => shifted sh g.limbWords
     ((Lin.const 1).plus (Lin.cell (here c.last.col))) s) s5 with hs6
-  set s7 := spare c.carry (2 * g.limbDigits * g.carryBits) (spare c.q g.qBits s6) with hs7
+  set s7 := pin (Lin.cell (here c.idle.col)) (idleWords c)
+    (spare c.carry (2 * g.limbDigits * g.carryBits) (spare c.q g.qBits s6)) with hs7
   set s8 := (List.range (g.slots - g.limbDigits)).foldl (fun s j =>
     select (next (uIn + j)) (here c.last.col) (Lin.const 1) (systolicProduced g uOut j) s) s7
     with hs8
@@ -691,7 +699,8 @@ theorem systolicFinish_spec (g : Geometry) (k : Consts) (c : SystolicCols)
   have h10 : s9.Le s12 := (le_push _ _).trans h11
   have h9 : s8.Le s12 := (foldl_le _ (fun _ _ => le_push _ _) _ _).trans h10
   have h8 : s7.Le s12 := (foldl_le _ (fun _ _ => le_push _ _) _ _).trans h9
-  have h7 : s6.Le s12 := ((le_spare _ _ _).trans (le_spare _ _ _)).trans h8
+  have h7 : s6.Le s12 :=
+    (((le_spare _ _ _).trans (le_spare _ _ _)).trans (le_pin _ _ _)).trans h8
   have h6 : s5.Le s12 :=
     (foldl_le _ (fun s sh => foldl_le _ (fun _ _ => le_push _ _) _ s) _ _).trans h7
   have h5 : s4.Le s12 := (foldl_le _ (fun _ _ => le_push _ _) _ _).trans h6
@@ -699,7 +708,7 @@ theorem systolicFinish_spec (g : Geometry) (k : Consts) (c : SystolicCols)
   have h3 : s2.Le s12 := (le_push _ _).trans h4
   have h2 : s1.Le s12 := (foldl_le _ (fun _ _ => le_push _ _) _ _).trans h3
   have h1 : s.Le s12 := (foldl_le _ (fun s p => (hTail s p).1) _ _).trans h2
-  refine ⟨h1, fun hv => ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩ <;> try dsimp only
+  refine ⟨h1, fun hv => ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩ <;> try dsimp only
   · intro p hp
     obtain ⟨s₀, -, hl, hP⟩ := foldl_spec tailStep (fun p _ s₁ => Vanish read s₁.roots →
       (Lin.coords (tail.getD p 0) k.frobBasis).eval read =
@@ -741,6 +750,7 @@ theorem systolicFinish_spec (g : Geometry) (k : Consts) (c : SystolicCols)
             product_eq read hv⟩) _ s p hp
         exact hP (Vanish.of_le read hl hv)⟩) _ s5 sh hsh
     exact hP p hp (Vanish.of_le read (hl.trans h7) hv)
+  · exact ⟨_, Vanish.of_le read h8 hv⟩
   · intro j hj
     obtain ⟨s₀, -, hl, hP⟩ := foldl_spec (fun s j =>
       select (next (uIn + j)) (here c.last.col) (Lin.const 1) (systolicProduced g uOut j) s)
