@@ -15,6 +15,8 @@ checks, turns the roots that vanish on each row into one relation per column and
 borrow, and sums the columns into X·Y = M·Q + R, with R < M from the borrows when the table
 reduces and M zero when it does not. `table_multiplies` gives every call's answer from
 them, R = X·Y mod M for nonzero M in a table that reduces and R = X·Y in one that does not.
+`single_idle` and `systolic_idle` give X = Y = R = 0 on the rows without a call, and M = 1 on
+the first row of each block past the calls of a table of several rows, up to its built height.
 -/
 
 @[expose] public section
@@ -738,7 +740,7 @@ theorem single_row {g : Geometry} (hg : g.OneRow) (hws : ∀ w ∈ g.modulus, w 
       (singleColumns g (Consts.new g) sc ⟨c', []⟩)).Le
       (single g (Consts.new g) sc ⟨c', []⟩) := by
     rw [single_eq, hred]
-    exact (le_spare _ _ _).trans ((le_spare _ _ _).trans (le_spare _ _ _))
+    exact ((le_spare _ _ _).trans ((le_spare _ _ _).trans (le_spare _ _ _))).trans (le_pin _ _ _)
   obtain ⟨-, hsrc, hphys⟩ := (le_single g hd (Consts.new g) sc ⟨c', []⟩).2.sound hc'
   have hreads := fun w hw => Words.reads ((hat w hw).mono hsrc hphys) hV htypes
   obtain ⟨hrw, -, hrb⟩ := hreads sc.r (by simp)
@@ -995,6 +997,102 @@ theorem single_answers {p : Params} {calls : ℕ} {t : Table} (ht : table p call
       simp only [Answers, hmod]
       rw [hX, hY, hR']
       exact heq
+
+/-- On each row without a call of a table of calls of one row, at any
+height, a table with the same roots spells X = Y = R = 0 in its key. -/
+theorem single_idle {p : Params} {calls : ℕ} {t u : Table} (ht : table p calls = some t)
+    (hu : t.SameRoots u) {g : Geometry} (hgeo : Geometry.new p = some g)
+    (hs : g.shape = .single) (hws : ∀ ws, p.modulus = .fixed ws → ∀ w ∈ ws, w < 2 ^ 32)
+    {P : ℕ → ℕ → GF256} {n : ℕ} {pub : List GF256} (hh : u.Holds P n pub)
+    {e : Endpoint} (he : (e.busId, e.spec) ∈ u.buses) (hV : e.V = u.virtualTrace P)
+    {x : ℕ} (hx : x < 2 ^ n) (hmult : e.mult x = 0) :
+    keyValue (e.key x) 0 p.words = 0 ∧ keyValue (e.key x) p.words p.words = 0 ∧
+      keyValue (e.key x) (2 * p.words) (resultWords p) = 0 := by
+  have hht := (hu.holds_iff P n pub).mpr hh
+  obtain ⟨ast, rfl, -⟩ := hu
+  have hans := single_answers ht hgeo hs hws hht he hV hx
+  obtain ⟨hwords, hsingle, -⟩ := Geometry.new_spec hgeo
+  obtain ⟨sc, hdecl, hc', hxc, hyc, -, -, hat, -, -⟩ := declare_single hs
+  have hd : 0 < g.digit := by
+    rcases hsingle hs with ⟨-, hg⟩ | ⟨-, hg⟩ <;> (have := hg.digit; omega)
+  set c' := (Decl.declare g ⟨[], 0, none, []⟩).2
+  have hdecl' : Decl.declare g ⟨[], 0, none, []⟩ = (.single sc, c') := Prod.ext hdecl rfl
+  have hbuild : build g (Consts.new g) = (.single sc,
+      (single g (Consts.new g) sc ⟨c', []⟩).circ.flush,
+      (single g (Consts.new g) sc ⟨c', []⟩).roots) := by
+    rw [build, hdecl']
+    rfl
+  unfold table at ht
+  rw [hgeo] at ht
+  dsimp only [bind, Option.bind] at ht
+  cases hrows : tableRows g calls with
+  | none => rw [hrows] at ht; cases ht
+  | some rows =>
+    rw [hrows] at ht
+    dsimp only at ht
+    rw [hbuild] at ht
+    obtain rfl := Option.some.inj ht
+    have hV' : ∀ v, e.V v x = match (single g (Consts.new g) sc ⟨c', []⟩).circ.sources[v]? with
+        | some y => y.read P x | none => 0 := fun v => by rw [hV]; rfl
+    have htypes : ∀ c (hc : c < (single g (Consts.new g) sc ⟨c', []⟩).circ.physical.length),
+        ((single g (Consts.new g) sc ⟨c', []⟩).circ.physical[c]'hc).Contains (P c x) :=
+      fun c hc => hht.1 c hc x hx
+    have hvan : Vanish (ProgramCell.read e.V (2 ^ n) x)
+        (single g (Consts.new g) sc ⟨c', []⟩).roots := by
+      rw [hV]
+      exact (holds_emit _ _ _).mp hht.2.1 x hx
+    simp only [List.mem_singleton, Prod.mk.injEq] at he
+    have hkey : e.key x = (sc.x.cols ++ sc.y.cols ++ sc.r.cols).map (e.V · x) ++ [e.clock x] := by
+      simp only [Endpoint.key, he.2, spec_slots, Cols.busValues, List.map_append, List.map_map]
+      rfl
+    have hemit : e.V sc.emit.col x = 0 := by
+      simpa [Endpoint.mult, he.2, spec, Cols.emit] using hmult
+    obtain ⟨-, hsrc, hphys⟩ := (le_single g hd (Consts.new g) sc ⟨c', []⟩).2.sound hc'
+    have hreads := fun w hw => Words.cols_reads ((hat w hw).mono hsrc hphys) hV' htypes
+    rw [single_eq] at hvan
+    have hz := pin_zero _ hvan
+      (by
+        rw [Lin.eval_plus _ (by simp [Lin.const]) (by simp [Lin.cell]), Lin.eval_const,
+          Lin.eval_cell, here_eval, hemit, add_zero, ofNat_one]
+        exact one_ne_zero)
+      (fun w hw => by
+        obtain ⟨col, -, rfl⟩ := List.mem_map.mp hw
+        simp [Lin.cell])
+      (fun w hw => by
+        obtain ⟨col, hcol, rfl⟩ := List.mem_map.mp hw
+        rw [Lin.eval_cell, here_eval]
+        rcases List.mem_append.mp hcol with h | h
+        · exact (hreads sc.x (by simp)).1 col h
+        · exact (hreads sc.y (by simp)).1 col h)
+    have hzero : ∀ col ∈ sc.x.cols ++ sc.y.cols, e.V col x = 0 := fun col hcol => by
+      have := hz _ (List.mem_map_of_mem hcol)
+      rwa [Lin.eval_cell, here_eval] at this
+    have hlen : ∀ w : Words, w.cols.length = w.count := fun w => by simp [Words.cols]
+    have hXc : keyValue (e.key x) 0 p.words = colsValue e.V x sc.x.cols :=
+      keyValue_cols [] sc.x.cols _ (by rw [hkey]; simp; rfl) rfl (by rw [hlen, hxc, hwords])
+    have hYc : keyValue (e.key x) p.words p.words = colsValue e.V x sc.y.cols :=
+      keyValue_cols sc.x.cols sc.y.cols _ (by rw [hkey]; simp; rfl)
+        (by rw [hlen, hxc, hwords]) (by rw [hlen, hyc, hwords])
+    have hX : keyValue (e.key x) 0 p.words = 0 := by
+      rw [hXc]
+      exact colsValue_zero fun col hc => hzero col (List.mem_append_left _ hc)
+    have hY : keyValue (e.key x) p.words p.words = 0 := by
+      rw [hYc]
+      exact colsValue_zero fun col hc => hzero col (List.mem_append_right _ hc)
+    refine ⟨hX, hY, ?_⟩
+    cases hm : p.modulus with
+    | unreduced =>
+      simp only [Answers, resultWords, hm] at hans ⊢
+      rw [hX, zero_mul] at hans
+      exact hans.symm
+    | fixed ws =>
+      simp only [Answers, keyModulus, resultWords, hm] at hans ⊢
+      rw [hX, zero_mul, Nat.zero_mod] at hans
+      exact hans.2.symm
+    | onBus =>
+      simp only [Answers, keyModulus, resultWords, hm] at hans ⊢
+      rw [hX, zero_mul, Nat.zero_mod] at hans
+      exact hans.2.symm
 
 /-! ## Cells of calls of several rows -/
 
@@ -1267,6 +1365,8 @@ structure SystolicRow (g : Geometry) (sc : SystolicCols) (ins : ℕ × ℕ × �
     toNat (V (sc.q.bit t) r) = ((colsValue V r sc.q.cols).testBit t).toNat
   borrowBits : ∀ t < g.limb, IsBit (V (sc.borrow.bit t) r)
   bIn : IsBit (V sc.bIn.col r)
+  idle : V sc.idle.col r ≠ 0 → (∀ p ∈ sc.m.cols.zipIdx, V p.1 r = if p.2 = 0 then 1 else 0) ∧
+    ∀ col ∈ sc.x.cols ++ sc.y.cols ++ sc.r.cols ++ sc.q.cols, V col r = 0
 
 /-- Where the roots of `systolic` vanish, each row and the row after it satisfy `SystolicRow`. -/
 theorem systolic_row {g : Geometry} (hm : g.ManyRows) {sc : SystolicCols} {c' : Circ}
@@ -1436,7 +1536,7 @@ theorem systolic_row {g : Geometry} (hm : g.ManyRows) {sc : SystolicCols} {c' : 
   refine ⟨fun j hj => ?_, fun p hp => ?_, fun u hu => spell_lt _ fun s hs => hcbits u hu s hs,
     ?_, ?_, fun col hcol => ?_, fun sh hsh p hp => ?_, fun j hj => ?_, fun p hp => ?_, ?_, ?_,
     ?_, fun t ht => ?_, hregs, ⟨hyw, hyb⟩, hqb, fun t ht => (hbob t ht).1,
-    Flag.reads (hbin.mono hsrc hphys) hV⟩
+    Flag.reads (hbin.mono hsrc hphys) hV, ?_⟩
   · have hs := (hslots j (by omega)).1 hj
     rw [(hown j hj).2, hslotv j] at hs
     simp only [here_eval] at hs
@@ -1529,6 +1629,46 @@ theorem systolic_row {g : Geometry} (hm : g.ManyRows) {sc : SystolicCols} {c' : 
       Lin.eval_cell, Lin.eval_cell, hcie] at h
     simp only [here_eval] at h
     exact h
+  · intro hidle
+    obtain ⟨s₀, hv₀⟩ := heqs.idle
+    have hqw := (hRw sc.q (by simp)).1
+    have hm1 : ∀ col, ((Lin.cell (here col)).plus (Lin.const 1)).eval
+        (ProgramCell.read V height row) = V col row + 1 := fun col => by
+      rw [Lin.eval_plus _ (by simp [Lin.cell]) (by simp [Lin.const]), Lin.eval_cell,
+        Lin.eval_const, here_eval, ofNat_one]
+    have hb : ∀ w ∈ idleWords sc, (w.constant < 2 ^ 128 ∧ ∀ t ∈ w.terms, t.2 < 2 ^ 128) ∧
+        toNat (w.eval (ProgramCell.read V height row)) < 2 ^ 32 := by
+      intro w hw
+      simp only [idleWords, List.mem_append, List.mem_map] at hw
+      rcases hw with ⟨⟨col, i⟩, hp, rfl⟩ | ⟨col, hcol, rfl⟩
+      · obtain ⟨-, -, hc⟩ := List.mem_zipIdx hp
+        have hm := (hregs sc.m (by simp)).1 col (by rw [hc]; exact List.getElem_mem _)
+        dsimp only
+        split_ifs
+        · refine ⟨⟨by simp [Lin.plus, Lin.cell, Lin.const],
+            by simp [Lin.plus, Lin.cell, Lin.const]⟩, ?_⟩
+          rw [hm1, toNat_add, ColumnType.toNat_one]
+          exact Nat.xor_lt_two_pow hm (by norm_num)
+        · exact ⟨⟨by simp [Lin.cell], by simp [Lin.cell]⟩, by rw [Lin.eval_cell]; exact hm⟩
+      · refine ⟨⟨by simp [Lin.cell], by simp [Lin.cell]⟩, ?_⟩
+        rw [Lin.eval_cell, here_eval]
+        rcases hcol with ((hc | hc) | hc) | hc
+        · exact (hregs sc.x (by simp)).1 col hc
+        · exact hyw col hc
+        · exact (hregs sc.r (by simp)).1 col hc
+        · exact hqw col hc
+    have hz := pin_zero (ProgramCell.read V height row) hv₀
+      (by rw [Lin.eval_cell, here_eval]; exact hidle) (fun w hw => (hb w hw).1)
+      (fun w hw => (hb w hw).2)
+    refine ⟨fun ⟨col, i⟩ hp => ?_, fun col hcol => ?_⟩
+    · have := hz _ (List.mem_append_left _ (List.mem_map_of_mem hp))
+      dsimp only at this ⊢
+      split_ifs at this ⊢
+      · rw [hm1] at this
+        exact eq_of_add_eq_zero this
+      · rwa [Lin.eval_cell, here_eval] at this
+    · have := hz _ (List.mem_append_right _ (List.mem_map_of_mem hcol))
+      rwa [Lin.eval_cell, here_eval] at this
 
 /-! ## From row to row -/
 
@@ -2369,7 +2509,9 @@ theorem declare_systolic {g : Geometry} (hs : g.shape = .systolic) :
   obtain ⟨h8, s8, p8, a8⟩ := Decl.flag_spec h7
   obtain ⟨h9, s9, p9, -⟩ := Decl.flag_spec h8
   obtain ⟨h10, s10, p10, -⟩ := Decl.flag_spec h9
-  have e9 := And.intro (s9.trans s10) (p9.trans p10)
+  obtain ⟨h11, s11, p11, -⟩ := Decl.flag_spec h10
+  have e10 := And.intro (s10.trans s11) (p10.trans p11)
+  have e9 := And.intro (s9.trans e10.1) (p9.trans e10.2)
   have e8 := And.intro (s8.trans e9.1) (p8.trans e9.2)
   have e7 := And.intro (s7.trans e8.1) (p7.trans e8.2)
   have e6 := And.intro (s6.trans e7.1) (p6.trans e7.2)
@@ -2377,7 +2519,7 @@ theorem declare_systolic {g : Geometry} (hs : g.shape = .systolic) :
   have e4 := And.intro (s4.trans e5.1) (p4.trans e5.2)
   have e3 := And.intro (s3.trans e4.1) (p3.trans e4.2)
   have e2 := And.intro (s2.trans e3.1) (p2.trans e3.2)
-  refine ⟨_, rfl, h10, n1, n2, n6, n7, ?_, ?_, ?_, a8.mono e9.1 e9.2⟩
+  refine ⟨_, rfl, h11, n1, n2, n6, n7, ?_, ?_, ?_, a8.mono e9.1 e9.2⟩
   · simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq]
     exact ⟨⟨n3, t3⟩, ⟨n4, t4⟩, ⟨n5, t5⟩⟩
   · simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq]
@@ -2460,7 +2602,7 @@ theorem systolic_selectors {g : Geometry} {sc : SystolicCols} {calls rows n : �
       (∀ r, rows ≤ r → r < 2 ^ n → V sc.last.col r = 0) ∧
       ∀ r < 2 ^ n, V sc.emit.col r ≠ 0 → r % g.rowsPerCall = 0 ∧ r < g.rowsPerCall * calls := by
   simp only [fixSelectors] at h
-  obtain ⟨hlast, hemit⟩ := h
+  obtain ⟨hlast, hemit, -⟩ := h
   have hdm : rows / g.rowsPerCall * g.rowsPerCall + rows % g.rowsPerCall = rows := by
     rw [mul_comm]
     exact Nat.div_add_mod _ _
@@ -2498,6 +2640,64 @@ theorem systolic_selectors {g : Geometry} {sc : SystolicCols} {calls rows n : �
       simp [FixedShape.valueAtRow, List.takeWhile, show rows / g.rowsPerCall * g.rowsPerCall ≤
         r by omega]
       exact cadence_past (by omega)
+
+theorem cadence_opening {r L count origin : ℕ} (hL : 0 < L) (h1 : origin ≤ r)
+    (h2 : r < origin + L * count) (h3 : (r - origin) % L = 0) :
+    cadenceValueAt r L count origin (1 :: List.replicate (L - 1) 0) = 1 := by
+  have hlen : (1 :: List.replicate (L - 1) (0 : GF256)).length = L := by simp; omega
+  unfold cadenceValueAt
+  rw [ite_eq_right (by rw [hlen]; omega), ite_eq_right (by omega), h3]
+  rfl
+
+/-- Pinned selectors set `idle` on the first row of each block past the calls, the partial block
+included, and clear `last` on each row before the table's last that closes no block. -/
+theorem systolic_idle_selectors {g : Geometry} {sc : SystolicCols} {calls rows n : ℕ}
+    {V : ℕ → ℕ → GF256} (hL : 0 < g.rowsPerCall) (hfit : rows ≤ 2 ^ n)
+    (h : List.Forall (fun f => f.Holds V n) (fixSelectors g (.systolic sc) calls rows)) :
+    (∀ r, r % g.rowsPerCall = 0 → g.rowsPerCall * calls ≤ r → r < rows →
+        V sc.idle.col r = 1) ∧
+      ∀ r, r + 1 < rows → (r + 1) % g.rowsPerCall ≠ 0 → V sc.last.col r = 0 := by
+  obtain ⟨hlastA, -, -, -⟩ := systolic_selectors hL hfit h
+  simp only [fixSelectors] at h
+  obtain ⟨hlast, -, hidle⟩ := h
+  have hdm : rows / g.rowsPerCall * g.rowsPerCall + rows % g.rowsPerCall = rows := by
+    rw [mul_comm]
+    exact Nat.div_add_mod _ _
+  have hrest := Nat.mod_lt rows hL
+  refine ⟨fun r hr hcall hrr => ?_, fun r hr hne => ?_⟩
+  · have hcW : calls ≤ rows / g.rowsPerCall := by
+      rw [Nat.le_div_iff_mul_le hL, mul_comm]
+      omega
+    have hcs : calls * g.rowsPerCall + g.rowsPerCall * (rows / g.rowsPerCall - calls) =
+        rows / g.rowsPerCall * g.rowsPerCall := by
+      rw [mul_comm calls, ← Nat.mul_add, Nat.add_sub_cancel' hcW, mul_comm]
+    have hrL : (r - calls * g.rowsPerCall) % g.rowsPerCall = 0 :=
+      Nat.sub_mod_eq_zero_of_mod_eq (by rw [hr, Nat.mul_mod_left])
+    have h1 : calls * g.rowsPerCall ≤ r := by rw [mul_comm]; exact hcall
+    rw [hidle r (by omega)]
+    by_cases hz : rows % g.rowsPerCall = 0
+    · simp only [hz, ↓reduceIte]
+      exact cadence_opening hL h1 (by rw [hcs]; omega) hrL
+    · simp only [hz, ↓reduceIte]
+      by_cases hw : r < rows / g.rowsPerCall * g.rowsPerCall
+      · simp [FixedShape.valueAtRow, List.takeWhile, h1, Nat.not_le.mpr hw]
+        exact cadence_opening hL h1 (by rw [hcs]; exact hw) hrL
+      · have hd : r - rows / g.rowsPerCall * g.rowsPerCall = 0 := by
+          have hm := Nat.sub_mod_eq_zero_of_mod_eq (m := r)
+            (n := rows / g.rowsPerCall * g.rowsPerCall) (k := g.rowsPerCall)
+            (by rw [hr, Nat.mul_mod_left])
+          rwa [Nat.mod_eq_of_lt (by omega)] at hm
+        simp [FixedShape.valueAtRow, List.takeWhile, h1, Nat.not_lt.mp hw]
+        exact cadence_opening (by omega) (Nat.not_lt.mp hw) (by omega)
+          (by rw [hd, Nat.zero_mod])
+  · by_cases hw : r < rows / g.rowsPerCall * g.rowsPerCall
+    · rw [hlastA r hw, ite_eq_right hne]
+    · have hz : rows % g.rowsPerCall ≠ 0 := by omega
+      rw [hlast r (by omega)]
+      simp only [hz, ↓reduceIte]
+      simp [FixedShape.valueAtRow, List.takeWhile, Nat.not_lt.mp hw]
+      rw [cadence_closing (by omega) (Nat.not_lt.mp hw) (by omega),
+        Nat.mod_eq_of_lt (by omega), ite_eq_right (by omega)]
 
 /-- Every height the verifier admits holds at least the rows `tableRows` sized the table for. -/
 theorem systolic_fits {g : Geometry} {sc : SystolicCols} {calls rows n : ℕ}
@@ -2783,6 +2983,126 @@ theorem systolic_answers {p : Params} {calls : ℕ} {t : Table} (ht : table p ca
   obtain ⟨hRM, hmodR⟩ := systolic_call hg hcall hclose hlen hylen
   rw [hρ1] at hRM hmodR
   exact ⟨hRM, hmodR⟩
+
+/-- In each block past the calls of a table of calls of several rows, below its built height,
+a table with the same roots spells X = Y = R = 0, and M = 1 on the first row and 0 below. -/
+theorem systolic_idle {p : Params} {calls : ℕ} {t u : Table} (ht : table p calls = some t)
+    (hu : t.SameRoots u) {g : Geometry} (hgeo : Geometry.new p = some g)
+    (hs : g.shape = .systolic) {P : ℕ → ℕ → GF256} {n : ℕ} {pub : List GF256}
+    (hadm : u.Admits n) (hh : u.Holds P n pub)
+    {e : Endpoint} (he : (e.busId, e.spec) ∈ u.buses) (hV : e.V = u.virtualTrace P)
+    {rows : ℕ} (hrows : tableRows g calls = some rows) {r : ℕ}
+    (hcall : g.rowsPerCall * calls ≤ r) (hr : r < rows) :
+    keyValue (e.key r) 0 p.words = 0 ∧ keyValue (e.key r) p.words p.words = 0 ∧
+      keyValue (e.key r) (2 * p.words) (resultWords p) = 0 ∧
+      keyModulus p (e.key r) = if r % g.rowsPerCall = 0 then 1 else 0 := by
+  have hht := (hu.holds_iff P n pub).mpr hh
+  obtain ⟨ast, rfl, -⟩ := hu
+  have hfix := hadm.2.2.2.1
+  obtain ⟨hwords, -, hsys⟩ := Geometry.new_spec hgeo
+  obtain ⟨hmod, hg⟩ := hsys hs
+  obtain ⟨sc, hdecl, hc', hyc, hqc, hcar, hbc, hsh, hatw, hats, hbin⟩ := declare_systolic hs
+  set c' := (Decl.declare g ⟨[], 0, none, []⟩).2
+  have hdecl' : Decl.declare g ⟨[], 0, none, []⟩ = (.systolic sc, c') := Prod.ext hdecl rfl
+  have hbuild : build g (Consts.new g) = (.systolic sc,
+      (systolic g (Consts.new g) sc ⟨c', []⟩).circ.flush,
+      (systolic g (Consts.new g) sc ⟨c', []⟩).roots) := by
+    rw [build, hdecl']
+    rfl
+  unfold table at ht
+  rw [hgeo] at ht
+  dsimp only [bind, Option.bind] at ht
+  rw [hrows] at ht
+  dsimp only at ht
+  rw [hbuild] at ht
+  obtain rfl := Option.some.inj ht
+  have hmany := hg.many
+  have hper := hg.rows
+  obtain ⟨hlimb, -, -, -⟩ := hg.limb
+  have hlimbPos : 0 < g.limb := by
+    rw [hlimb]
+    exact Nat.mul_pos hg.limb.2.1 (by have := hg.digit; omega)
+  have hL : 0 < g.rowsPerCall := by omega
+  have hfit : rows ≤ 2 ^ n := systolic_fits hfix.1
+  obtain ⟨hidle, hlast0⟩ := systolic_idle_selectors (g := g) (V := e.V) (sc := sc)
+    (calls := calls) (rows := rows) (n := n) hL hfit (by rw [hV]; exact hht.2.2.2)
+  simp only [List.mem_singleton, Prod.mk.injEq] at he
+  have hV' : ∀ r v, e.V v r = match (systolic g (Consts.new g) sc ⟨c', []⟩).circ.sources[v]? with
+      | some y => y.read P r | none => 0 := fun r v => by rw [hV]; rfl
+  have hrow : ∀ r < 2 ^ n, SystolicRow g sc (systolicOpen g ⟨c', []⟩).1 e.V r
+      (if r + 1 = 2 ^ n then 0 else r + 1) := fun r hr =>
+    systolic_row hg hc' hcar hbc hsh hyc hqc hatw hats hbin (hV' r)
+      (fun col hcol => hht.1 col hcol r hr) (by rw [hV]; exact (holds_emit _ _ _).mp hht.2.1 r hr)
+  have hlw : g.limbWords < g.words := by
+    have h2 : 2 * g.limb ≤ g.width + g.limb - 1 :=
+      (Nat.le_div_iff_mul_le hlimbPos).mp (by rw [← hg.limbs]; exact hmany)
+    unfold Geometry.width at h2
+    rw [hg.limbWords]
+    omega
+  have hlen : ∀ sh ∈ [sc.x, sc.r, sc.m], sh.cols.length = g.words := fun sh hmem => by
+    simp only [Shift.cols, Words.cols, List.length_append, List.length_map, List.length_range,
+      (hsh sh hmem).1, (hsh sh hmem).2]
+    omega
+  have hylen : sc.y.cols.length = g.words := by simp [Words.cols, hyc]
+  have hkey : e.key r = (sc.x.cols ++ sc.y.cols ++ sc.r.cols ++ sc.m.cols).map (e.V · r) ++
+      [e.clock r] := by
+    simp only [Endpoint.key, he.2, spec_slots, Cols.busValues, List.map_append, List.map_map]
+    rfl
+  set L := g.rowsPerCall with hLdef
+  set K := r % L with hK
+  set f := L * (r / L) with hf
+  have hfK : f + K = r := Nat.div_add_mod r L
+  have hKL : K < L := Nat.mod_lt r hL
+  have hfmod : f % L = 0 := Nat.mul_mod_right L (r / L)
+  have hfcall : L * calls ≤ f :=
+    Nat.mul_le_mul_left L ((Nat.le_div_iff_mul_le hL).mpr (by rw [mul_comm]; exact hcall))
+  obtain ⟨hmf, hzf⟩ := (hrow f (by omega)).idle (by
+    rw [hidle f hfmod hfcall (by omega)]
+    exact one_ne_zero)
+  obtain ⟨hhold, hshift⟩ := held_regs hg (σ := fun t => f + t) (K := K)
+    (fun t ht => by
+      have := hrow (f + t) (by omega)
+      rwa [ite_eq_right (by omega)] at this)
+    (fun t ht => hlast0 (f + t) (by omega) (by
+      rw [hf, show L * (r / L) + t + 1 = t + 1 + L * (r / L) by ring, Nat.add_mul_mod_self_left,
+        Nat.mod_eq_of_lt (by omega)]
+      omega))
+    K le_rfl
+  simp only [add_zero, hfK] at hhold hshift
+  have hm1 : colsValue e.V f sc.m.cols = 1 :=
+    colsValue_idle (List.ne_nil_of_length_pos (by rw [hlen sc.m (by simp)]; exact hg.words)) hmf
+  have hx0 : colsValue e.V r sc.x.cols = 0 := by
+    rw [hshift sc.x (by simp), colsValue_zero fun col hc => hzf col (by simp [hc]),
+      Nat.zero_div]
+  have hr0 : colsValue e.V r sc.r.cols = 0 := by
+    rw [hshift sc.r (by simp), colsValue_zero fun col hc => hzf col (by simp [hc]),
+      Nat.zero_div]
+  have hy0 : colsValue e.V r sc.y.cols = 0 := colsValue_zero fun col hc => by
+    rw [hhold col (List.mem_append_left _ hc)]
+    exact hzf col (by simp [hc])
+  have hm : colsValue e.V r sc.m.cols = if K = 0 then 1 else 0 := by
+    rw [hshift sc.m (by simp), hm1]
+    split_ifs with h0
+    · rw [h0, mul_zero, pow_zero, Nat.div_one]
+    · exact Nat.div_eq_of_lt (Nat.one_lt_two_pow (Nat.mul_ne_zero (by omega) h0))
+  have hX : keyValue (e.key r) 0 p.words = colsValue e.V r sc.x.cols :=
+    keyValue_cols [] sc.x.cols _ (by rw [hkey]; simp; rfl) rfl
+      (by rw [hlen sc.x (by simp), hwords])
+  have hY : keyValue (e.key r) p.words p.words = colsValue e.V r sc.y.cols :=
+    keyValue_cols sc.x.cols sc.y.cols _ (by rw [hkey]; simp; rfl)
+      (by rw [hlen sc.x (by simp), hwords]) (by rw [hylen, hwords])
+  have hR : keyValue (e.key r) (2 * p.words) p.words = colsValue e.V r sc.r.cols :=
+    keyValue_cols (sc.x.cols ++ sc.y.cols) sc.r.cols _ (by rw [hkey]; simp; rfl)
+      (by rw [List.length_append, hlen sc.x (by simp), hylen, hwords]; ring)
+      (by rw [hlen sc.r (by simp), hwords])
+  have hMk : keyValue (e.key r) (3 * p.words) p.words = colsValue e.V r sc.m.cols :=
+    keyValue_cols (sc.x.cols ++ sc.y.cols ++ sc.r.cols) sc.m.cols _ (by rw [hkey]; simp; rfl)
+      (by rw [List.length_append, List.length_append, hlen sc.x (by simp), hylen,
+        hlen sc.r (by simp), hwords]; ring)
+      (by rw [hlen sc.m (by simp), hwords])
+  simp only [keyModulus, resultWords, hmod]
+  rw [hX, hY, hR, hMk]
+  exact ⟨hx0, hy0, hr0, hm⟩
 
 /-! ## Either shape -/
 

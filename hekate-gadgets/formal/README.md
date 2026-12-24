@@ -42,7 +42,10 @@ checks it, and sum the columns of every call. `table_multiplies` then
 gives R = X·Y mod M on every call a reducing table answers and R = X·Y
 on every call to one that does not, and `request_multiplies` carries
 that product to every request on the bus, which lets each program rely
-on the results it uses.
+on the results it uses. On the rows without a call the pins fix the key,
+and `single_idle` and `systolic_idle` give X = Y = R = 0 there, with
+M = 1 on the first row of each block past the calls of a table of
+calls of several rows, up to the height the table is built for.
 
 ## What it assumes
 
