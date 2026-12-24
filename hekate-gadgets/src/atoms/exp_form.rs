@@ -116,8 +116,8 @@ mod tests {
         let basis = ExpBasis::<F>::new().unwrap();
         let g = basis.pow2[0].to_tower();
 
-        for i in 0..GROUP_BITS {
-            assert_eq!(basis.pow2[i].to_tower(), pow(g, 1u128 << i));
+        for (i, power) in basis.pow2.iter().enumerate() {
+            assert_eq!(power.to_tower(), pow(g, 1u128 << i));
         }
 
         assert_eq!(basis.tower_pow2()[..], basis.pow2.map(Flat::to_tower)[..]);
