@@ -894,6 +894,13 @@ fn fix_selectors(cx: &mut Circuit<F>, geometry: &Geometry, cols: &Cols, calls: u
                 values
             };
 
+            let opening = |len: usize| {
+                let mut values = vec![F::ZERO; len];
+                values[0] = F::ONE;
+
+                values
+            };
+
             let last = match partial {
                 0 => FixedShape::Cadence {
                     stride: per_call,
@@ -917,8 +924,28 @@ fn fix_selectors(cx: &mut Circuit<F>, geometry: &Geometry, cols: &Cols, calls: u
                 ]),
             };
 
-            let mut opening = vec![F::ZERO; per_call];
-            opening[0] = F::ONE;
+            let idle = match partial {
+                0 => FixedShape::Cadence {
+                    stride: per_call,
+                    count: whole - calls,
+                    origin: calls * per_call,
+                    values: opening(per_call),
+                },
+                _ => FixedShape::Segments(vec![
+                    CadenceSegment {
+                        stride: per_call,
+                        count: whole - calls,
+                        origin: calls * per_call,
+                        values: opening(per_call),
+                    },
+                    CadenceSegment {
+                        stride: partial,
+                        count: 1,
+                        origin: whole * per_call,
+                        values: opening(partial),
+                    },
+                ]),
+            };
 
             cx.fix(c.last.col, last);
             cx.fix(
@@ -927,9 +954,10 @@ fn fix_selectors(cx: &mut Circuit<F>, geometry: &Geometry, cols: &Cols, calls: u
                     stride: per_call,
                     count: calls,
                     origin: 0,
-                    values: opening,
+                    values: opening(per_call),
                 },
             );
+            cx.fix(c.idle.col, idle);
         }
     }
 }

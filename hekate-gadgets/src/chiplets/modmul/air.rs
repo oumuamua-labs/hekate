@@ -371,7 +371,6 @@ impl Builder<'_, '_, '_> {
             .collect();
 
         let mut chain = Vec::with_capacity(self.geometry.digit);
-
         let mut prev = self.chain_cell(Vec::new(), items);
 
         chain.push(prev);
@@ -388,6 +387,7 @@ impl Builder<'_, '_, '_> {
             );
 
             chain.push(cell);
+
             prev = cell;
         }
 
@@ -451,6 +451,30 @@ impl Builder<'_, '_, '_> {
                 phase: Phase::Row,
                 assign: Assign::None,
             });
+        }
+    }
+
+    fn pin(&mut self, gate: &Lin, words: impl IntoIterator<Item = Lin>) {
+        let mut words = words.into_iter().peekable();
+
+        // A word lies in GF(2^32), and the tower elements at bits 0, 32, 64 and 96 are a basis
+        // of GF(2^128) over it: four words share one constraint and vanish only together.
+        while words.peek().is_some() {
+            let packed = words
+                .by_ref()
+                .take(4)
+                .enumerate()
+                .fold(Lin::zero(), |acc, (i, word)| {
+                    acc.plus(&word.scaled(Block128::from(1u128 << (32 * i))))
+                });
+
+            self.product(
+                &Lin::zero(),
+                &[gate.clone(), packed],
+                &[],
+                Phase::Row,
+                Assign::None,
+            );
         }
     }
 
@@ -765,6 +789,11 @@ fn single(b: &mut Builder<'_, '_, '_>, c: &SingleCols) {
         }
         None => b.spare(&c.carry, (g.columns - 1) * g.carry_bits),
     }
+
+    let idle = Lin::constant(Block128::ONE).plus(&Lin::cell(here(c.emit.col)));
+    let words = c.x.whole.iter().chain(c.y.whole.iter());
+
+    b.pin(&idle, words.map(|col| Lin::cell(here(col))));
 }
 
 fn systolic(b: &mut Builder<'_, '_, '_>, c: &SystolicCols) {
@@ -913,6 +942,20 @@ fn systolic(b: &mut Builder<'_, '_, '_>, c: &SystolicCols) {
 
     b.spare(&c.q, g.q_bits);
     b.spare(&c.carry, 2 * m * g.carry_bits);
+
+    let idle = Lin::cell(here(c.idle.col));
+    let modulus = c.m.words().enumerate().map(|(i, col)| match i {
+        0 => Lin::cell(here(col)).plus(&Lin::constant(Block128::ONE)),
+        _ => Lin::cell(here(col)),
+    });
+
+    let zeros =
+        c.x.words()
+            .chain(c.y.whole.iter())
+            .chain(c.r.words())
+            .chain(c.q.whole.iter());
+
+    b.pin(&idle, modulus.chain(zeros.map(|col| Lin::cell(here(col)))));
 
     let gate = here(c.last.col);
     let one = Lin::constant(Block128::ONE);

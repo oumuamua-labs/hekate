@@ -85,6 +85,7 @@ impl RowCtx<'_, '_, '_, '_, SystolicCols> {
 
         let last = rho + 1 == per_call || row + 1 == self.num_rows;
         let emit = rho == 0 && row / per_call < self.calls;
+        let idle = rho == 0 && row / per_call >= self.calls;
 
         let tb = &mut *self.tb;
         let eval = &mut *self.eval;
@@ -99,6 +100,7 @@ impl RowCtx<'_, '_, '_, '_, SystolicCols> {
         eval.flag(tb, row, &c.b_in, b_in)?;
         eval.flag(tb, row, &c.last, u8::from(last))?;
         eval.flag(tb, row, &c.emit, u8::from(emit))?;
+        eval.flag(tb, row, &c.idle, u8::from(idle))?;
         eval.run(Phase::Row);
         eval.store(tb, row)?;
         eval.run(Phase::Carry);

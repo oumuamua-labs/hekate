@@ -93,6 +93,7 @@ pub(super) struct SystolicCols {
     pub(super) b_in: Flag,
     pub(super) last: Flag,
     pub(super) emit: Flag,
+    pub(super) idle: Flag,
 }
 
 pub(super) enum Cols {
@@ -278,6 +279,7 @@ pub(super) fn declare(decl: &mut Decl<'_>, geometry: &Geometry) -> Cols {
             b_in: decl.flag(),
             last: decl.flag(),
             emit: decl.flag(),
+            idle: decl.flag(),
         }),
     }
 }
