@@ -12,11 +12,12 @@ public import HekateGadgets.IntArith.Range
 /-!
 # The modmul chiplet
 
-Programs that multiply big integers modulo M, RSA verifiers among them, send their products to
-hekate's `ModmulChiplet` and rely on its table for the results. This file writes that table in
-Lean as `table params calls`, with every column, constraint, pinned selector and bus endpoint in
-the order of `ModmulChiplet::new`. `HekateGadgets.Modmul.Multiplies` proves from it that every
-call the table answers multiplies its operands modulo M whenever M is nonzero.
+Programs that verify RSA signatures, compute over the Pallas field or multiply wide
+integers send their products to hekate's `ModmulChiplet` and rely on its table for
+the results. This file writes that table in Lean as `table params calls`, with every
+column, constraint, pinned selector and bus endpoint in the order of `ModmulChiplet::new`.
+`HekateGadgets.Modmul.Multiplies` proves from it that every call the table answers carries
+X·Y mod M for nonzero M when the table reduces, and the whole product X·Y when it does not.
 -/
 
 @[expose] public section
@@ -27,11 +28,12 @@ open Hekate Coords IntArith
 
 /-! ## Parameters -/
 
-/-- The source of a table's modulus, words fixed in its constraints or words each call
-sends on the bus (`onBus`), as in `hekate_gadgets::chiplets::modmul::Modulus`. -/
+/-- The source of a table's modulus (`hekate_gadgets::chiplets::modmul::Modulus`), fixed in its
+constraints, sent by each call on the bus, or none when the result holds the whole product. -/
 inductive Modulus where
   | fixed (words : List ℕ)
   | onBus
+  | unreduced
 deriving DecidableEq
 
 /-- `hekate_gadgets::chiplets::modmul::ModmulParams`, the name, bus, operand words, digit and limb
@@ -81,6 +83,20 @@ row (`hekate_gadgets::chiplets::modmul::PALLAS_Q`). -/
 def pallasQ : Params :=
   ⟨"ModmulPallasQ", "modmul_pallas_q", 8, 32, 2, 4, 9, .fixed pallasQModulus⟩
 
+/-- Whole products of 32-bit operands, one call to each
+row (`hekate_gadgets::chiplets::modmul::PRODUCT_64`). -/
+def product64 : Params := ⟨"ModmulProduct64", "modmul_product64", 1, 16, 2, 1, 9, .unreduced⟩
+
+/-- Whole products of 384-bit operands, one call to each
+row (`hekate_gadgets::chiplets::modmul::PRODUCT_768`). -/
+def product768 : Params :=
+  ⟨"ModmulProduct768", "modmul_product768", 12, 24, 4, 4, 9, .unreduced⟩
+
+/-- Whole products of 3,520-bit operands, one call to each
+row (`hekate_gadgets::chiplets::modmul::PRODUCT_7040`). -/
+def product7040 : Params :=
+  ⟨"ModmulProduct7040", "modmul_product7040", 110, 24, 4, 37, 9, .unreduced⟩
+
 /-- Exponent of the bound 2¹²⁷ that every column relation stays below, under the order of G
 (`hekate_gadgets::chiplets::modmul::RELATION_BITS`). -/
 def relationBits : ℕ := 127
@@ -90,6 +106,13 @@ def minRows : ℕ := 2
 
 /-- The most rows a table takes (`hekate_gadgets::chiplets::modmul::MAX_ROWS`). -/
 def maxRows : ℕ := 2 ^ 24
+
+/-- Words of each call's result, twice the operand words when the table
+does not reduce (`hekate_gadgets::chiplets::modmul::result_words`). -/
+def resultWords (p : Params) : ℕ :=
+  match p.modulus with
+  | .unreduced => 2 * p.words
+  | .fixed _ | .onBus => p.words
 
 /-! ## Geometry -/
 
@@ -130,8 +153,8 @@ def coordWidth (digit : ℕ) : ℕ := if digit % 32 = 0 then 32 else if digit % 
 /-- A `u128` sum or product, none past 128 bits, where `checked_add` and `checked_mul` refuse it. -/
 def checked (v : ℕ) : Option ℕ := if v < 2 ^ 128 then some v else none
 
-/-- How a table lays out its calls, a call to each row under a fixed modulus and several
-rows to a call when calls carry their modulus (`hekate_gadgets::chiplets::modmul::Shape`). -/
+/-- How a table lays out its calls, several rows to a call when calls carry their
+modulus and a call to each row otherwise (`hekate_gadgets::chiplets::modmul::Shape`). -/
 inductive Shape where
   | single
   | systolic
@@ -149,9 +172,11 @@ structure Geometry where
   limbs : ℕ
   rowsPerCall : ℕ
   degree : ℕ
+  reduces : Bool
   modulus : List ℕ
   modulusLimbs : List ℕ
   rMax : List ℕ
+  rWords : ℕ
   qWords : ℕ
   qBits : ℕ
   yDigits : ℕ
@@ -174,18 +199,18 @@ def yDigitBits (g : Geometry) (j : ℕ) : ℕ := present g.width g.digit j
 def qDigitBits (g : Geometry) (j : ℕ) : ℕ := present g.qBits g.digit j
 
 /-- The bits of r in digit `k` (`hekate_gadgets::chiplets::modmul::Geometry::r_digit_bits`). -/
-def rDigitBits (g : Geometry) (k : ℕ) : ℕ := present g.width g.digit k
+def rDigitBits (g : Geometry) (k : ℕ) : ℕ := present (32 * g.rWords) g.digit k
 
 /-- The bits of x in limb `i`, and of M when calls carry it
 (`hekate_gadgets::chiplets::modmul::Geometry::limb_bits`). -/
 def limbBits (g : Geometry) (i : ℕ) : ℕ := present g.width g.limb i
 
-/-- Largest value of modulus limb `i`, the limb itself under fixed moduli and all its bits when
-calls carry the modulus (`hekate_gadgets::chiplets::modmul::Geometry::modulus_limb_max`). -/
+/-- Maximum of limb `i` of M, the limb when M is fixed, all its bits when calls carry M and 0 when
+the table does not reduce (`hekate_gadgets::chiplets::modmul::Geometry::modulus_limb_max`). -/
 def modulusLimbMax (g : Geometry) (i : ℕ) : ℕ :=
   match g.modulusLimbs[i]? with
   | some limb => limb
-  | none => if g.modulus = [] then mask (g.limbBits i) else 0
+  | none => if g.reduces ∧ g.modulus = [] then mask (g.limbBits i) else 0
 
 /-- Largest values the products of x and y, and of M and q with r's digit, give column `k`, none
 past 128 bits (`hekate_gadgets::chiplets::modmul::Geometry::bound_carries`). -/
@@ -244,28 +269,31 @@ def new (p : Params) : Option Geometry := do
   if p.limbsPerRow = 0 ∨ limbs % p.limbsPerRow ≠ 0 then failure
   let rowsPerCall := limbs / p.limbsPerRow
   let shape ← match rowsPerCall, p.modulus with
-    | 1, .fixed _ => some Shape.single
+    | 1, .fixed _ | 1, .unreduced => some Shape.single
     | _ + 2, .onBus => if p.limbsPerRow = 1 then some Shape.systolic else none
     | _, _ => none
   let modulus ← match p.modulus with
     | .fixed ws => if ws.length = p.words then some ws else none
-    | .onBus => some []
-  let modulusBits := match p.modulus with
-    | .fixed _ => bitLength modulus
-    | .onBus => width
-  if modulusBits < 2 then failure
+    | .onBus | .unreduced => some []
+  let qBits ← match p.modulus with
+    | .fixed _ =>
+      if bitLength modulus < 2 then none else some (2 * width + 1 - bitLength modulus)
+    | .onBus => some (width + 1)
+    | .unreduced => some 0
   let modulusLimbs := match p.modulus with
     | .fixed _ => (List.range limbs).map fun i => bits modulus (limb * i) limb
-    | .onBus => []
-  let qBits := 2 * width + 1 - modulusBits
+    | .onBus | .unreduced => []
+  let rWords := resultWords p
   let yDigits := (width + digit - 1) / digit
   let qDigits := (qBits + digit - 1) / digit
+  let rDigits := (32 * rWords + digit - 1) / digit
   let slots := max yDigits qDigits
   let mLimbs := match p.modulus with
     | .fixed _ => lastNonzero modulusLimbs
     | .onBus => limbs
+    | .unreduced => 0
   let aTop := p.limbDigits * (limbs - 1) + yDigits - 1
-  let bTop := p.limbDigits * (mLimbs - 1) + qDigits - 1
+  let top := if mLimbs = 0 then aTop else max aTop (p.limbDigits * (mLimbs - 1) + qDigits - 1)
   let tail := slots - p.limbDigits
   if shape = .systolic ∧ tail < p.limbDigits then failure
   if shape = .systolic ∧ p.limbDigits * rowsPerCall < tail then failure
@@ -279,15 +307,17 @@ def new (p : Params) : Option Geometry := do
     limbs := limbs
     rowsPerCall := rowsPerCall
     degree := p.degree
+    reduces := p.modulus != .unreduced
     modulus := modulus
     modulusLimbs := modulusLimbs
     rMax := decrement modulus 1
+    rWords := rWords
     qWords := (qBits + 31) / 32
     qBits := qBits
     yDigits := yDigits
     qDigits := qDigits
-    rDigits := yDigits
-    columns := max (max aTop bTop) (yDigits - 1) + 1
+    rDigits := rDigits
+    columns := max top (rDigits - 1) + 1
     slots := slots
     carryBits := 0
     coordBits := coordWidth digit }
@@ -429,15 +459,20 @@ structure Flag where
   col : ℕ
   phys : ℕ
 
+/-- The quotient and the borrow chain of r < M, committed when the table
+reduces (`hekate_gadgets::chiplets::modmul::layout::Reduction`). -/
+structure Reduction where
+  q : Words
+  borrow : Words
+
 /-- The committed columns of a table whose calls take a row each
 (`hekate_gadgets::chiplets::modmul::layout::SingleCols`). -/
 structure SingleCols where
   x : Words
   y : Words
   r : Words
-  q : Words
   carry : Words
-  borrow : Words
+  reduction : Option Reduction
   emit : Flag
 
 /-- The committed columns of a table whose calls span several rows, x, r and M in registers
@@ -511,12 +546,19 @@ def declare (g : Geometry) (c : Circ) : Cols × Circ :=
   | .single =>
     let (x, c) := Decl.words g.words c
     let (y, c) := Decl.words g.words c
-    let (r, c) := Decl.words g.words c
-    let (q, c) := Decl.words g.qWords c
+    let (r, c) := Decl.words g.rWords c
+    let (q, c) := if g.reduces then
+        let (q, c) := Decl.words g.qWords c
+        (some q, c)
+      else (none, c)
     let (carry, c) := Decl.words (((g.columns - 1) * g.carryBits + 31) / 32) c
-    let (borrow, c) := Decl.words g.words c
+    let (reduction, c) := match q with
+      | some q =>
+        let (borrow, c) := Decl.words g.words c
+        (some ⟨q, borrow⟩, c)
+      | none => (none, c)
     let (emit, c) := flag c
-    (.single ⟨x, y, r, q, carry, borrow, emit⟩, c)
+    (.single ⟨x, y, r, carry, reduction, emit⟩, c)
   | .systolic =>
     let (y, c) := Decl.words g.words c
     let (q, c) := Decl.words g.qWords c
@@ -744,8 +786,8 @@ def mapState {α β : Type} (f : α → State → β × State) : List α → Sta
     let (bs, s) := mapState f as s
     (b :: bs, s)
 
-/-- The factors of column `col` under a fixed modulus. They raise G to the column's products
-of x's limbs with y's digits, less its products of M's limbs with q's digits and its digit of r. -/
+/-- The factors of column `col`, which raise G to its products of x's limbs with y's digits,
+less its digit of r and, when the table reduces, its products of M's limbs with q's digits. -/
 def singleItems (g : Geometry) (k : Consts) (c : SingleCols) (frob : List (List Cell))
     (col : ℕ) : List Item :=
   let yItems := (frob.zipIdx.takeWhile fun (_, i) => g.limbDigits * i ≤ col).flatMap
@@ -755,31 +797,33 @@ def singleItems (g : Geometry) (k : Consts) (c : SingleCols) (frob : List (List 
         (List.range (g.yDigitBits j)).map fun s =>
           Item.factor ⟨here (c.y.bit (g.digit * j + s)), .cell (limb.getD s (here 0))⟩
       else []
-  let qItems := (k.fixedSteps.zipIdx.takeWhile fun (_, i) => g.limbDigits * i ≤ col).flatMap
-    fun (steps, i) =>
-      let j := col - g.limbDigits * i
-      if j < g.qDigits ∧ steps ≠ [] then
-        (List.range (g.qDigitBits j)).map fun s =>
-          Item.factor ⟨here (c.q.bit (g.digit * j + s)), .const (steps.getD s 0)⟩
-      else []
+  let qItems := match c.reduction with
+    | some red => (k.fixedSteps.zipIdx.takeWhile fun (_, i) => g.limbDigits * i ≤ col).flatMap
+        fun (steps, i) =>
+          let j := col - g.limbDigits * i
+          if j < g.qDigits ∧ steps ≠ [] then
+            (List.range (g.qDigitBits j)).map fun s =>
+              Item.factor ⟨here (red.q.bit (g.digit * j + s)), .const (steps.getD s 0)⟩
+          else []
+    | none => []
   let rItems := if col < g.rDigits then
       (List.range (g.rDigitBits col)).map fun s =>
         Item.factor ⟨here (c.r.bit (g.digit * col + s)), .const (npow2.getD s 0 ^^^ 1)⟩
     else []
   yItems ++ qItems ++ rItems
 
-/-- Bit `t` of the borrow chain that subtracts r from `r_max = M − 1`,
-whose top bit borrows nothing, which puts r below M. -/
-def singleBorrow (g : Geometry) (c : SingleCols) (t : ℕ) (s : State) : State :=
+/-- Bit `t` of the borrow chain that subtracts r from `r_max = M − 1`, whose top bit
+borrows nothing, which puts r below M (`hekate_gadgets::chiplets::modmul::air::bound`). -/
+def singleBorrow (g : Geometry) (r borrow : Words) (t : ℕ) (s : State) : State :=
   let a := (g.rMax.getD (t / 32) 0).testBit (t % 32)
-  let carryIn := if t = 0 then Lin.zero else Lin.cell (here (c.borrow.bit (t - 1)))
-  let carryOut := if t + 1 < g.width then Lin.cell (here (c.borrow.bit t)) else Lin.zero
+  let carryIn := if t = 0 then Lin.zero else Lin.cell (here (borrow.bit (t - 1)))
+  let carryOut := if t + 1 < g.width then Lin.cell (here (borrow.bit t)) else Lin.zero
   let minuend := (Lin.const (if a then 0 else 1)).plus carryIn
-  let subtrahend := (Lin.cell (here (c.r.bit t))).plus carryIn
+  let subtrahend := (Lin.cell (here (r.bit t))).plus carryIn
   product (carryOut.plus carryIn) [minuend, subtrahend] [] s
 
-/-- Roots of tables whose calls take one row each, which check every column of x · y = M · q + r
-and r < M (`hekate_gadgets::chiplets::modmul::air::single`). -/
+/-- Roots of tables whose calls take one row each, which check every column of x · y = M · q + r,
+and r < M when the table reduces (`hekate_gadgets::chiplets::modmul::air::single`). -/
 def single (g : Geometry) (k : Consts) (c : SingleCols) (s : State) : State :=
   let (frob, s) := mapState (fun i s =>
     frobeniusChain g ((List.range (g.limbBits i)).map fun t => here (c.x.bit (g.limb * i + t)))
@@ -792,10 +836,13 @@ def single (g : Geometry) (k : Consts) (c : SingleCols) (s : State) : State :=
   let s := (List.range g.columns).foldl (fun s col =>
     chain g k [(gamma k (gammas.getD col none)).scaled k.kappa] (singleItems g k c frob col)
       (.check (frobGamma k (gammas.getD (col + 1) none))) s) s
-  let s := (List.range g.width).foldl (fun s t => singleBorrow g c t s) s
-  let s := spare c.q g.qBits s
-  let s := spare c.carry ((g.columns - 1) * g.carryBits) s
-  spare c.borrow (g.width - 1) s
+  match c.reduction with
+  | some red =>
+    let s := (List.range g.width).foldl (fun s t => singleBorrow g c.r red.borrow t s) s
+    let s := spare red.q g.qBits s
+    let s := spare c.carry ((g.columns - 1) * g.carryBits) s
+    spare red.borrow (g.width - 1) s
+  | none => spare c.carry ((g.columns - 1) * g.carryBits) s
 
 /-- Slot `j` of a row under the systolic shape. A low slot closes column `j` of the row's limb
 against r's digit and the carries, and a higher one hands its partial product to the next row. -/

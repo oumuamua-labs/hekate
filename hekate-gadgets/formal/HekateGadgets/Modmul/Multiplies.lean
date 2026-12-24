@@ -9,11 +9,12 @@ public import HekateGadgets.Modmul.Columns
 /-!
 # The table multiplies
 
-The verifier accepts each call's answer only through the roots of the modmul table,
-which must therefore force the product the call names. The proof reads the facts
-that `Geometry.new` checks, turns the roots that vanish on each row into one relation
-per column and one per borrow, and sums the columns into X·Y = M·Q + R with R < M.
-`table_multiplies` gives R = X·Y mod M on the row that answers each call whose M is nonzero.
+The verifier accepts each call's answer only through the roots of the modmul table, which
+must therefore force the product the call names. The proof reads the facts `Geometry.new`
+checks, turns the roots that vanish on each row into one relation per column and one per
+borrow, and sums the columns into X·Y = M·Q + R, with R < M from the borrows when the table
+reduces and M zero when it does not. `table_multiplies` gives every call's answer from
+them, R = X·Y mod M for nonzero M in a table that reduces and R = X·Y in one that does not.
 -/
 
 @[expose] public section
@@ -32,7 +33,7 @@ structure Geometry.Facts (g : Geometry) : Prop where
   limbWords : g.limbWords = g.limb / 32
   limbs : g.limbs = (g.width + g.limb - 1) / g.limb
   yDigits : g.yDigits = (g.width + g.digit - 1) / g.digit
-  rDigits : g.rDigits = g.yDigits
+  rDigits : g.rDigits = (32 * g.rWords + g.digit - 1) / g.digit
   qDigits : g.qDigits = (g.qBits + g.digit - 1) / g.digit
   qWords : g.qWords = (g.qBits + 31) / 32
   slots : g.slots = max g.yDigits g.qDigits
@@ -41,17 +42,31 @@ structure Geometry.Facts (g : Geometry) : Prop where
 
 /-! ## Geometry of one-row calls -/
 
-/-- The facts `Geometry.new` checks or sets for calls of one row. -/
+/-- The facts `Geometry.new` checks or sets for calls of one row under a fixed modulus. -/
 structure Geometry.OneRow (g : Geometry) : Prop extends Geometry.Facts g where
   rows : g.rowsPerCall = 1
+  reduces : g.reduces = true
   qBits : g.qBits = 2 * g.width + 1 - bitLength g.modulus
   modulusLength : g.modulus.length = g.words
   modulusBits : 2 ≤ bitLength g.modulus
   modulusLimbs : g.modulusLimbs =
     (List.range g.limbs).map fun i => bits g.modulus (g.limb * i) g.limb
   rMax : g.rMax = decrement g.modulus 1
-  columns : g.columns = max (max (g.limbDigits * (g.limbs - 1) + g.yDigits - 1)
-    (g.limbDigits * (lastNonzero g.modulusLimbs - 1) + g.qDigits - 1)) (g.yDigits - 1) + 1
+  rWords : g.rWords = g.words
+  columns : g.columns = max (if lastNonzero g.modulusLimbs = 0 then
+      g.limbDigits * (g.limbs - 1) + g.yDigits - 1 else
+      max (g.limbDigits * (g.limbs - 1) + g.yDigits - 1)
+        (g.limbDigits * (lastNonzero g.modulusLimbs - 1) + g.qDigits - 1)) (g.rDigits - 1) + 1
+
+/-- The facts `Geometry.new` checks or sets for calls of one row in a table that does not reduce. -/
+structure Geometry.Whole (g : Geometry) : Prop extends Geometry.Facts g where
+  rows : g.rowsPerCall = 1
+  reduces : g.reduces = false
+  qBits : g.qBits = 0
+  modulus : g.modulus = []
+  modulusLimbs : g.modulusLimbs = []
+  rWords : g.rWords = 2 * g.words
+  columns : g.columns = max (g.limbDigits * (g.limbs - 1) + g.yDigits - 1) (g.rDigits - 1) + 1
 
 /-! ## Geometry of calls of several rows -/
 
@@ -59,6 +74,8 @@ structure Geometry.OneRow (g : Geometry) : Prop extends Geometry.Facts g where
 structure Geometry.ManyRows (g : Geometry) : Prop extends Geometry.Facts g where
   rows : g.rowsPerCall = g.limbs
   many : 2 ≤ g.limbs
+  reduces : g.reduces = true
+  rWords : g.rWords = g.words
   qBits : g.qBits = g.width + 1
   modulus : g.modulus = []
   modulusLimbs : g.modulusLimbs = []
@@ -66,41 +83,58 @@ structure Geometry.ManyRows (g : Geometry) : Prop extends Geometry.Facts g where
   columns : g.columns = max (max (g.limbDigits * (g.limbs - 1) + g.yDigits - 1)
     (g.limbDigits * (g.limbs - 1) + g.qDigits - 1)) (g.yDigits - 1) + 1
 
-/-- `Geometry.new` keeps the words of `p` and gives the facts and modulus of the shape it picks. -/
+/-- `Geometry.new` keeps the words of `p` and gives the facts of the shape it picks, one row
+with a fixed modulus or with none, or several rows with the modulus carried on the bus. -/
 theorem Geometry.new_spec {p : Params} {g : Geometry} (h : Geometry.new p = some g) :
-    g.words = p.words ∧ (g.shape = .single → p.modulus = .fixed g.modulus ∧ g.OneRow) ∧
+    g.words = p.words ∧
+      (g.shape = .single →
+        p.modulus = .fixed g.modulus ∧ g.OneRow ∨ p.modulus = .unreduced ∧ g.Whole) ∧
       (g.shape = .systolic → p.modulus = .onBus ∧ g.ManyRows) := by
   obtain ⟨name, busId, words, digit, limbDigits, perRow, degree, modulus⟩ := p
   cases modulus with
   | fixed ws =>
-    simp [Geometry.new] at h
+    simp [Geometry.new, resultWords] at h
     obtain ⟨h₁, h₂, h₃, h₄, h₅, h₆⟩ := h
     split at h₆
     · rename_i hrows _
-      split_ifs at h₆ with h₇ h₈
-      simp only [Option.bind_eq_some_iff, Option.some.injEq] at h₆
-      obtain ⟨cb, hcb, rfl⟩ := h₆
-      refine ⟨rfl, fun _ => ⟨rfl, ⟨⟨by dsimp only; omega, ⟨h₂.1.1, h₂.1.2, h₂.2⟩,
-        ⟨rfl, by dsimp only; omega, h₃.2.2, h₃.2.1⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-        hcb⟩, hrows, rfl, h₇, by dsimp only; omega, rfl, rfl, by simp⟩⟩, fun hs => by
-          cases hs⟩
+      split_ifs at h₆ with h₇ h₈ h₉ <;>
+      · simp only [Option.bind_eq_some_iff, Option.some.injEq] at h₆
+        obtain ⟨cb, hcb, rfl⟩ := h₆
+        refine ⟨rfl, fun _ => Or.inl ⟨rfl, ⟨⟨by dsimp only; omega, ⟨h₂.1.1, h₂.1.2, h₂.2⟩,
+          ⟨rfl, by dsimp only; omega, h₃.2.2, h₃.2.1⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+          hcb⟩, hrows, rfl, rfl, h₇, by dsimp only; omega, rfl, rfl, rfl,
+          by simp only [h₉, ↓reduceIte]⟩⟩, fun hs => by cases hs⟩
     all_goals simp_all
   | onBus =>
-    simp [Geometry.new] at h
+    simp [Geometry.new, resultWords] at h
     obtain ⟨h₁, h₂, h₃, h₄, h₅, h₆⟩ := h
     split at h₆
     · simp_all
+    · simp_all
     · rename_i k hrows
       split_ifs at h₆ with h₇ h₈ h₉ h₁₀
+      · simp only [h₇, Nat.div_one] at k
+        omega
+      · simp only [Option.bind_eq_some_iff, Option.some.injEq] at h₆
+        obtain ⟨cb, hcb, rfl⟩ := h₆
+        simp only [h₇, Nat.div_one] at k h₉
+        refine ⟨rfl, fun hs => (by cases hs), fun _ => ⟨rfl, ⟨⟨by dsimp only; omega,
+          ⟨h₂.1.1, h₂.1.2, h₂.2⟩, ⟨rfl, by dsimp only; omega, h₃.2.2, h₃.2.1⟩, rfl, rfl, rfl,
+          rfl, by simp, rfl, rfl, rfl, hcb⟩, by simp [h₇], by dsimp only; omega, rfl, rfl, rfl,
+          rfl, rfl, ⟨by dsimp only; omega, not_lt.mp h₉⟩, by simp⟩⟩⟩
+    · simp_all
+  | unreduced =>
+    simp [Geometry.new, resultWords] at h
+    obtain ⟨h₁, h₂, h₃, h₄, h₅, h₆⟩ := h
+    split at h₆
+    · simp_all
+    · rename_i hrows _
       simp only [Option.bind_eq_some_iff, Option.some.injEq] at h₆
       obtain ⟨cb, hcb, rfl⟩ := h₆
-      simp only [h₇, Nat.div_one] at k h₁₀
-      refine ⟨rfl, fun hs => (by cases hs), fun _ => ⟨rfl, ⟨⟨by dsimp only; omega,
-        ⟨h₂.1.1, h₂.1.2, h₂.2⟩, ⟨rfl, by dsimp only; omega, h₃.2.2, h₃.2.1⟩, rfl, rfl, rfl,
-        rfl, rfl, rfl, rfl, rfl, hcb⟩, by simp [h₇], by dsimp only; omega,
-        by dsimp only [Geometry.width]; omega, rfl, rfl, ⟨by dsimp only; omega, not_lt.mp h₁₀⟩,
-        by simp⟩⟩⟩
-    · simp_all
+      refine ⟨rfl, fun _ => Or.inr ⟨rfl, ⟨⟨by dsimp only; omega, ⟨h₂.1.1, h₂.1.2, h₂.2⟩,
+        ⟨rfl, by dsimp only; omega, h₃.2.2, h₃.2.1⟩, rfl, rfl, rfl, rfl, by simp, by simp, rfl,
+        rfl, hcb⟩, hrows, rfl, rfl, rfl, rfl, rfl, rfl⟩⟩, fun hs => by cases hs⟩
+    all_goals simp_all
 
 /-! ## Reads of the table -/
 
@@ -342,17 +376,17 @@ theorem carry_value (read : ProgramCell → GF256) {g : Geometry} (hg : g.Facts)
   simp only [ColumnType.Contains, hwidth] at this
   exact this
 
-theorem borrow_nat (read : ProgramCell → GF256) (g : Geometry) (c : SingleCols) {t : ℕ}
-    (heq : SingleBorrowEq read g c t) (hr : IsBit ((here (c.r.bit t)).eval read))
-    (hin : t ≠ 0 → IsBit ((here (c.borrow.bit (t - 1))).eval read)) :
-    toNat ((here (c.r.bit t)).eval read) +
-        (if t = 0 then 0 else toNat ((here (c.borrow.bit (t - 1))).eval read)) ≤
+theorem borrow_nat (read : ProgramCell → GF256) (g : Geometry) (r borrow : Words) {t : ℕ}
+    (heq : SingleBorrowEq read g r borrow t) (hr : IsBit ((here (r.bit t)).eval read))
+    (hin : t ≠ 0 → IsBit ((here (borrow.bit (t - 1))).eval read)) :
+    toNat ((here (r.bit t)).eval read) +
+        (if t = 0 then 0 else toNat ((here (borrow.bit (t - 1))).eval read)) ≤
       ((g.rMax.getD (t / 32) 0).testBit (t % 32)).toNat +
-        2 * (if t + 1 < g.width then toNat ((here (c.borrow.bit t)).eval read) else 0) := by
+        2 * (if t + 1 < g.width then toNat ((here (borrow.bit t)).eval read) else 0) := by
   unfold SingleBorrowEq at heq
-  generalize hci : (if t = 0 then Lin.zero else Lin.cell (here (c.borrow.bit (t - 1)))) = ci
+  generalize hci : (if t = 0 then Lin.zero else Lin.cell (here (borrow.bit (t - 1)))) = ci
     at heq
-  generalize hco : (if t + 1 < g.width then Lin.cell (here (c.borrow.bit t)) else Lin.zero) = co
+  generalize hco : (if t + 1 < g.width then Lin.cell (here (borrow.bit t)) else Lin.zero) = co
     at heq
   have hci0 : ci.constant < 2 ^ 256 := by
     rw [← hci]
@@ -363,11 +397,11 @@ theorem borrow_nat (read : ProgramCell → GF256) (g : Geometry) (c : SingleCols
   have hconst : (Lin.const (if (g.rMax.getD (t / 32) 0).testBit (t % 32) then 0 else 1)).constant <
       2 ^ 256 := by
     split_ifs <;> simp [Lin.const]
-  have hcieval : ci.eval read = if t = 0 then 0 else (here (c.borrow.bit (t - 1))).eval read := by
+  have hcieval : ci.eval read = if t = 0 then 0 else (here (borrow.bit (t - 1))).eval read := by
     rw [← hci]
     split_ifs <;> simp [Lin.eval_zero read, Lin.eval_cell read]
   have hcoeval : co.eval read =
-      if t + 1 < g.width then (here (c.borrow.bit t)).eval read else 0 := by
+      if t + 1 < g.width then (here (borrow.bit t)).eval read else 0 := by
     rw [← hco]
     split_ifs <;> simp [Lin.eval_zero read, Lin.eval_cell read]
   dsimp only at heq
@@ -439,14 +473,73 @@ theorem getD_lastNonzero {l : List ℕ} {i : ℕ} (h : lastNonzero l ≤ i) : l.
     omega
   · rw [getD_ge (by omega)]
 
-/-- Wherever the roots of one-row calls vanish, the words of r hold X·Y mod M, below M. -/
-theorem single_row {g : Geometry} (hg : g.OneRow) (hws : ∀ w ∈ g.modulus, w < 2 ^ 32)
+/-- The facts the column relations of one-row calls rest on in either mode, M's limbs spelling M
+and the columns reaching past every product of a limb with a digit and every digit of r. -/
+structure Geometry.Relations (g : Geometry) : Prop where
+  limbs128 : ∀ m ∈ g.modulusLimbs, m < 2 ^ 128
+  limbMax : ∀ i < g.limbs, g.modulusLimbs.getD i 0 ≤ g.modulusLimbMax i
+  steps : ∀ col (u v : ℕ → ℕ), colSum g.limbDigits col (Consts.new g).fixedSteps.length
+    g.qDigits u v = colSum g.limbDigits col g.limbs g.qDigits u v
+  modulus : ∑ i ∈ Finset.range g.limbs, 2 ^ (g.digit * g.limbDigits * i) *
+    g.modulusLimbs.getD i 0 = limbsValue g.modulus
+  xy : g.limbDigits * (g.limbs - 1) + g.yDigits - 1 < g.columns
+  mq : ∀ i < g.limbs, g.modulusLimbs.getD i 0 ≠ 0 → g.limbDigits * i + g.qDigits ≤ g.columns
+  r : g.rDigits ≤ g.columns
+
+theorem Geometry.OneRow.relations {g : Geometry} (hg : g.OneRow)
+    (hws : ∀ w ∈ g.modulus, w < 2 ^ 32) : g.Relations := by
+  obtain ⟨hlimb, hL, hlimb96, -⟩ := hg.limb
+  have hd : 0 < g.digit := by have := hg.digit; omega
+  have hlimbPos : 0 < g.limb := by rw [hlimb]; exact Nat.mul_pos (by omega) (by omega)
+  have hmlen : g.modulusLimbs.length = g.limbs := by simp [hg.modulusLimbs]
+  have hcols := hg.columns
+  refine ⟨fun m hm => ?_, fun i hi => ?_, fun col u v => ?_, ?_, ?_, fun i hi hne => ?_, ?_⟩
+  · rw [hg.modulusLimbs] at hm
+    obtain ⟨i, -, rfl⟩ := List.mem_map.mp hm
+    exact lt_of_lt_of_le (Nat.mod_lt _ (by positivity))
+      (Nat.pow_le_pow_right (by norm_num) (Nat.min_le_right _ _))
+  · have hi' : i < g.modulusLimbs.length := by omega
+    unfold Geometry.modulusLimbMax
+    rw [List.getElem?_eq_getElem hi', getD_lt hi']
+  · rw [show (Consts.new g).fixedSteps.length = g.limbs by simp [Consts.new, hg.modulusLimbs]]
+  · have hM := limbsValue_lt hws
+    rw [hg.modulusLength] at hM
+    have h := sum_digits (limbsValue g.modulus) g.limb g.limbs
+    rw [Nat.mod_eq_of_lt (lt_of_lt_of_le hM (Nat.pow_le_pow_right (by norm_num)
+      (by rw [hg.limbs]; exact le_cover hlimbPos)))] at h
+    rw [← h]
+    refine Finset.sum_congr rfl fun i hi => ?_
+    have hi := Finset.mem_range.mp hi
+    rw [hg.modulusLimbs, getD_lt (by simpa using hi), List.getElem_map, List.getElem_range, bits,
+      min_eq_left (by omega), show g.digit * g.limbDigits * i = g.limb * i by rw [hlimb]; ring]
+  · split_ifs at hcols <;> omega
+  · have hlast : i < lastNonzero g.modulusLimbs := by
+      by_contra h
+      exact hne (getD_lastNonzero (not_lt.mp h))
+    have hmul : g.limbDigits * i ≤ g.limbDigits * (lastNonzero g.modulusLimbs - 1) :=
+      Nat.mul_le_mul_left _ (by omega)
+    split_ifs at hcols <;> omega
+  · split_ifs at hcols <;> omega
+
+theorem Geometry.Whole.relations {g : Geometry} (hg : g.Whole) : g.Relations := by
+  have hd : 0 < g.digit := by have := hg.digit; omega
+  have hq0 : g.qDigits = 0 := by
+    rw [hg.qDigits, hg.qBits, zero_add]
+    exact Nat.div_eq_of_lt (by omega)
+  have hcols := hg.columns
+  refine ⟨by simp [hg.modulusLimbs], fun i _ => by simp [hg.modulusLimbs],
+    fun col u v => by simp [colSum, hq0], by simp [hg.modulus, hg.modulusLimbs, limbsValue],
+    by omega, fun i _ h => by simp [hg.modulusLimbs] at h, by omega⟩
+
+/-- Wherever the roots of one-row calls vanish, the words of x, y and r spell
+X·Y = M·Q + R for some Q, with M zero in a table that does not reduce. -/
+theorem single_product {g : Geometry} (hf : g.Facts) (hgr : g.Relations)
     {sc : SingleCols} {c' : Circ} (hc' : c'.Sound)
-    (hx : sc.x.count = g.words) (hy : sc.y.count = g.words) (hr : sc.r.count = g.words)
-    (hq : sc.q.count = g.qWords)
+    (hx : sc.x.count = g.words) (hy : sc.y.count = g.words) (hr : sc.r.count = g.rWords)
     (hcar : sc.carry.count = ((g.columns - 1) * g.carryBits + 31) / 32)
-    (hb : sc.borrow.count = g.words)
-    (hat : ∀ w ∈ [sc.x, sc.y, sc.r, sc.q, sc.carry, sc.borrow], w.At c'.sources c'.physical)
+    (hat : ∀ w ∈ [sc.x, sc.y, sc.r, sc.carry], w.At c'.sources c'.physical)
+    (hq : ∀ red, sc.reduction = some red →
+      red.q.count = g.qWords ∧ red.q.At c'.sources c'.physical)
     {P V : ℕ → ℕ → GF256} {height row : ℕ}
     (hV : ∀ v, V v row = match (single g (Consts.new g) sc ⟨c', []⟩).circ.sources[v]? with
       | some x => x.read P row | none => 0)
@@ -454,12 +547,11 @@ theorem single_row {g : Geometry} (hg : g.OneRow) (hws : ∀ w ∈ g.modulus, w 
       ((single g (Consts.new g) sc ⟨c', []⟩).circ.physical[c]'hc).Contains (P c row))
     (hvan : Vanish (ProgramCell.read V height row)
       (single g (Consts.new g) sc ⟨c', []⟩).roots) :
-    wordsValue P row sc.r.phys g.words < limbsValue g.modulus ∧
-      wordsValue P row sc.x.phys g.words * wordsValue P row sc.y.phys g.words %
-        limbsValue g.modulus = wordsValue P row sc.r.phys g.words := by
-  obtain ⟨hd8, hd32, hd8m⟩ := hg.digit
-  obtain ⟨hlimb, hL, hlimb96, -⟩ := hg.limb
-  obtain ⟨hcb, hcbd, hsides⟩ := boundCarries_spec hg.bound
+    ∃ Q, wordsValue P row sc.x.phys g.words * wordsValue P row sc.y.phys g.words =
+      limbsValue g.modulus * Q + wordsValue P row sc.r.phys g.rWords := by
+  obtain ⟨hd8, hd32, hd8m⟩ := hf.digit
+  obtain ⟨hlimb, hL, hlimb96, -⟩ := hf.limb
+  obtain ⟨hcb, hcbd, hsides⟩ := boundCarries_spec hf.bound
   have hd : 0 < g.digit := by omega
   have hread : ∀ col, (here col).eval (ProgramCell.read V height row) = V col row :=
     fun col => rfl
@@ -470,19 +562,7 @@ theorem single_row {g : Geometry} (hg : g.OneRow) (hws : ∀ w ∈ g.modulus, w 
     (singleFrobs g sc ⟨c', []⟩).1
     (singleGammas g (Consts.new g) sc (singleFrobs g sc ⟨c', []⟩).2).1
     (singleGammas g (Consts.new g) sc (singleFrobs g sc ⟨c', []⟩).2).2
-  have hB := singleBorrows_spec (ProgramCell.read V height row) g sc
-    ((List.range g.columns).foldl (singleChain g (Consts.new g) sc (singleFrobs g sc ⟨c', []⟩).1
-      (singleGammas g (Consts.new g) sc (singleFrobs g sc ⟨c', []⟩).2).1)
-      (singleGammas g (Consts.new g) sc (singleFrobs g sc ⟨c', []⟩).2).2)
-  have hfin := single_eq g (Consts.new g) sc ⟨c', []⟩
-  have hBf : ((List.range g.width).foldl (fun s t => singleBorrow g sc t s)
-      ((List.range g.columns).foldl (singleChain g (Consts.new g) sc (singleFrobs g sc ⟨c', []⟩).1
-        (singleGammas g (Consts.new g) sc (singleFrobs g sc ⟨c', []⟩).2).1)
-        (singleGammas g (Consts.new g) sc (singleFrobs g sc ⟨c', []⟩).2).2)).Le
-      (single g (Consts.new g) sc ⟨c', []⟩) := by
-    rw [hfin]
-    exact (le_spare _ _ _).trans ((le_spare _ _ _).trans (le_spare _ _ _))
-  have hCf := hB.1.trans hBf
+  have hCf := singleColumns_le g (Consts.new g) sc ⟨c', []⟩
   have hGf := hC.1.trans hCf
   have hle0 : (⟨c', []⟩ : State).Le (single g (Consts.new g) sc ⟨c', []⟩) :=
     hF.1.trans (hG.1.trans hGf)
@@ -492,38 +572,41 @@ theorem single_row {g : Geometry} (hg : g.OneRow) (hws : ∀ w ∈ g.modulus, w 
   obtain ⟨hxw, -, hxb⟩ := hreads sc.x (by simp)
   obtain ⟨hyw, -, hyb⟩ := hreads sc.y (by simp)
   obtain ⟨hrw, -, hrb⟩ := hreads sc.r (by simp)
-  obtain ⟨hqw, -, hqb⟩ := hreads sc.q (by simp)
   obtain ⟨-, -, hcb'⟩ := hreads sc.carry (by simp)
-  obtain ⟨-, -, hbb⟩ := hreads sc.borrow (by simp)
+  have hqb : ∀ red, sc.reduction = some red → ∀ t < 32 * g.qWords,
+      IsBit ((here (red.q.bit t)).eval (ProgramCell.read V height row)) := by
+    intro red hred t ht
+    obtain ⟨hqc, hqa⟩ := hq red hred
+    obtain ⟨-, -, hbits⟩ := Words.reads (hqa.mono hsrc hphys) hV htypes
+    rw [hqc] at hbits
+    exact (hbits t ht).1
   rw [hx] at hxw hxb
   rw [hy] at hyw hyb
   rw [hr] at hrw hrb
-  rw [hq] at hqw hqb
   rw [hcar] at hcb'
-  rw [hb] at hbb
   have hlimbPos : 0 < g.limb := by rw [hlimb]; exact Nat.mul_pos (by omega) (by omega)
   have hlimbBits : ∀ i, g.limbBits i ≤ 128 := fun i =>
     le_trans (Nat.min_le_right _ _) (by omega)
   have hxpos : ∀ i < g.limbs, ∀ t < g.limbBits i, g.limb * i + t < 32 * g.words := by
     intro i hi t ht
-    rw [hg.limbs] at hi
+    rw [hf.limbs] at hi
     have h1 : g.limb * i + g.limbBits i ≤ 32 * g.words := present_le hlimbPos hi
     omega
   have hypos : ∀ j < g.yDigits, ∀ s < g.yDigitBits j, g.digit * j + s < 32 * g.words := by
     intro j hj s hs
-    rw [hg.yDigits] at hj
+    rw [hf.yDigits] at hj
     have h1 : g.digit * j + g.yDigitBits j ≤ 32 * g.words := present_le hd hj
     omega
-  have hrpos : ∀ j < g.rDigits, ∀ s < g.rDigitBits j, g.digit * j + s < 32 * g.words := by
+  have hrpos : ∀ j < g.rDigits, ∀ s < g.rDigitBits j, g.digit * j + s < 32 * g.rWords := by
     intro j hj s hs
-    rw [hg.rDigits, hg.yDigits] at hj
-    have h1 : g.digit * j + g.rDigitBits j ≤ 32 * g.words := present_le hd hj
+    rw [hf.rDigits] at hj
+    have h1 : g.digit * j + g.rDigitBits j ≤ 32 * g.rWords := present_le hd hj
     omega
   have hqpos : ∀ j < g.qDigits, ∀ s < g.qDigitBits j, g.digit * j + s < 32 * g.qWords := by
     intro j hj s hs
-    rw [hg.qDigits] at hj
+    rw [hf.qDigits] at hj
     have h1 : g.digit * j + g.qDigitBits j ≤ g.qBits := present_le hd hj
-    have := hg.qWords
+    have := hf.qWords
     omega
   obtain ⟨hflen, hfrob⟩ := single_frob (ProgramCell.read V height row) hd hlimbBits sc
     ⟨c', []⟩ _ (hG.1.trans hGf) hvan fun i hi t ht => (hxb _ (hxpos i hi t ht)).1
@@ -535,22 +618,11 @@ theorem single_row {g : Geometry} (hg : g.OneRow) (hws : ∀ w ∈ g.modulus, w 
       rw [← Nat.succ_mul]
       exact Nat.mul_le_mul_right _ (by omega)
     exact (hcb' _ (by omega)).1
-  have hfixedLen : (Consts.new g).fixedSteps.length = g.limbs := by
-    simp [Consts.new, hg.modulusLimbs]
-  have hml : ∀ m ∈ g.modulusLimbs, m < 2 ^ 128 := by
-    intro m hm
-    rw [hg.modulusLimbs] at hm
-    obtain ⟨i, -, rfl⟩ := List.mem_map.mp hm
-    exact lt_of_lt_of_le (Nat.mod_lt _ (by positivity))
-      (Nat.pow_le_pow_right (by norm_num) (Nat.min_le_right _ _))
-  have hmlen : g.modulusLimbs.length = g.limbs := by simp [hg.modulusLimbs]
   have hrel : ∀ col < g.columns,
       2 ^ g.digit * carryIn g (fun t => (here (sc.carry.bit t)).eval
           (ProgramCell.read V height row)) (col + 1) + 2 ^ (g.carryBits - 1) +
         (colSum g.limbDigits col g.limbs g.qDigits
-            (fun i => g.modulusLimbs.getD i 0)
-            (fun j => spell (fun t => (here (sc.q.bit t)).eval (ProgramCell.read V height row))
-              (g.digit * j) (g.qDigitBits j)) +
+            (fun i => g.modulusLimbs.getD i 0) (qDigit (ProgramCell.read V height row) g sc) +
           if col < g.rDigits then
             spell (fun t => (here (sc.r.bit t)).eval (ProgramCell.read V height row))
               (g.digit * col) (g.rDigitBits col)
@@ -565,9 +637,9 @@ theorem single_row {g : Geometry} (hg : g.OneRow) (hws : ∀ w ∈ g.modulus, w 
     intro col hcol
     obtain ⟨s₁, hs₁, hchain⟩ := hC.2 col hcol
     have heq := hchain (Vanish.of_le _ (hs₁.trans hCf) hvan)
-    obtain ⟨hin, hgin, -⟩ := single_carries (ProgramCell.read V height row) hg.toFacts sc hF2
+    obtain ⟨hin, hgin, -⟩ := single_carries (ProgramCell.read V height row) hf sc hF2
       hread hV htypes hGf hvan hcarryBits (le_of_lt hcol)
-    obtain ⟨hout, -, hgout⟩ := single_carries (ProgramCell.read V height row) hg.toFacts sc hF2
+    obtain ⟨hout, -, hgout⟩ := single_carries (ProgramCell.read V height row) hf sc hF2
       hread hV htypes hGf hvan hcarryBits (col := col + 1) (by omega)
     rw [hgout, hgin, prod_singleItems (ProgramCell.read V height row) g sc _ col
       (fun i => spell (fun t => (here (sc.x.bit t)).eval (ProgramCell.read V height row))
@@ -575,59 +647,39 @@ theorem single_row {g : Geometry} (hg : g.OneRow) (hws : ∀ w ∈ g.modulus, w 
       (fun j => Nat.min_le_right _ _) (fun j => Nat.min_le_right _ _)
       (le_trans (Nat.min_le_right _ _) (by omega))
       (fun j hj s hs => (hyb _ (hypos j hj s hs)).1)
-      (fun j hj s hs => (hqb _ (hqpos j hj s hs)).1)
+      (fun red hred j hj s hs => hqb red hred _ (hqpos j hj s hs))
       (fun s hs => by
         by_cases hc : col < g.rDigits
         · exact (hrb _ (hrpos col hc s hs)).1
         · exfalso
-          have h1 : (g.width + g.digit - 1) / g.digit < col + 1 := by
-            rw [← hg.yDigits, ← hg.rDigits]
+          have h1 : (32 * g.rWords + g.digit - 1) / g.digit < col + 1 := by
+            rw [← hf.rDigits]
             omega
           have h2 := (Nat.div_lt_iff_lt_mul hd).mp h1
-          rw [Nat.succ_mul, Nat.mul_comm col g.digit] at h2
+          rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm col g.digit] at h2
           unfold Geometry.rDigitBits present at hs
-          omega) hml hfrob, hflen, hfixedLen] at heq
-    refine sides_nat hd32 hlimb96 hg.bound hcol
+          omega) hgr.limbs128 hfrob, hflen, hgr.steps] at heq
+    refine sides_nat hd32 hlimb96 hf.bound hcol
       (fun i hi => spell_lt _ fun t ht => (hxb _ (hxpos i hi t ht)).1)
-      (fun j hj => spell_lt _ fun s hs => (hyb _ (hypos j hj s hs)).1) (fun i hi => ?_)
-      (fun j hj => spell_lt _ fun s hs => (hqb _ (hqpos j hj s hs)).1) ?_ hin hout heq
-    · have hi' : i < g.modulusLimbs.length := by omega
-      unfold Geometry.modulusLimbMax
-      rw [List.getElem?_eq_getElem hi', getD_lt hi']
-    · split_ifs with hc
-      · exact spell_lt _ fun s hs => (hrb _ (hrpos col hc s hs)).1
-      · positivity
-  have hc1 : g.limbDigits * (g.limbs - 1) + g.yDigits - 1 < g.columns := by
-    rw [hg.columns]
-    exact Nat.lt_succ_of_le (le_trans (le_max_left _ _) (le_max_left _ _))
-  have hc2 : g.limbDigits * (lastNonzero g.modulusLimbs - 1) + g.qDigits - 1 < g.columns := by
-    rw [hg.columns]
-    exact Nat.lt_succ_of_le (le_trans (le_max_right _ _) (le_max_left _ _))
-  have hc3 : g.yDigits - 1 < g.columns := by
-    rw [hg.columns]
-    exact Nat.lt_succ_of_le (le_max_right _ _)
-  have hyD1 : 1 ≤ g.yDigits := by
-    rw [hg.yDigits]
-    exact (Nat.le_div_iff_mul_le hd).mpr (by have := hg.words; unfold Geometry.width; omega)
+      (fun j hj => spell_lt _ fun s hs => (hyb _ (hypos j hj s hs)).1) hgr.limbMax
+      (fun j hj => qDigit_lt _ g sc fun red hred s hs => hqb red hred _ (hqpos j hj s hs)) ?_
+      hin hout heq
+    split_ifs with hc
+    · exact spell_lt _ fun s hs => (hrb _ (hrpos col hc s hs)).1
+    · positivity
   have hprod := sum_relations (by simp [carryIn]) (by simp [carryIn])
     (fun i hi _ => by
       have hmul : g.limbDigits * i ≤ g.limbDigits * (g.limbs - 1) :=
         Nat.mul_le_mul_left _ (by omega)
+      have := hgr.xy
       omega)
-    (fun i hi hne => by
-      have hlast : i < lastNonzero g.modulusLimbs := by
-        by_contra h
-        exact hne (getD_lastNonzero (not_lt.mp h))
-      have hmul : g.limbDigits * i ≤ g.limbDigits * (lastNonzero g.modulusLimbs - 1) :=
-        Nat.mul_le_mul_left _ (by omega)
-      omega) (by rw [hg.rDigits]; omega) hrel
-  have hR' : wordsValue P row sc.r.phys g.words < 2 ^ g.width := wordsValue_lt hrw
+    hgr.mq hgr.r hrel
   have hX : ∑ i ∈ Finset.range g.limbs, 2 ^ (g.digit * g.limbDigits * i) *
       spell (fun t => (here (sc.x.bit t)).eval (ProgramCell.read V height row))
         (g.limb * i) (g.limbBits i) = wordsValue P row sc.x.phys g.words := by
     have h := sum_spell (b := fun t => (here (sc.x.bit t)).eval (ProgramCell.read V height row))
       (fun t ht => (hxb t ht).2) (T := 32 * g.words) (p := g.limb) (n := g.limbs) le_rfl
-      (by rw [hg.limbs]; exact le_cover hlimbPos)
+      (by rw [hf.limbs]; exact le_cover hlimbPos)
     rw [Nat.mod_eq_of_lt (wordsValue_lt hxw)] at h
     rw [← h]
     refine Finset.sum_congr rfl fun i _ => ?_
@@ -638,47 +690,74 @@ theorem single_row {g : Geometry} (hg : g.OneRow) (hws : ∀ w ∈ g.modulus, w 
         (g.digit * j) (g.yDigitBits j) = wordsValue P row sc.y.phys g.words := by
     have h := sum_spell (b := fun t => (here (sc.y.bit t)).eval (ProgramCell.read V height row))
       (fun t ht => (hyb t ht).2) (T := 32 * g.words) (p := g.digit) (n := g.yDigits) le_rfl
-      (by rw [hg.yDigits]; exact le_cover hd)
+      (by rw [hf.yDigits]; exact le_cover hd)
     rw [Nat.mod_eq_of_lt (wordsValue_lt hyw)] at h
     exact h
   have hR : ∑ j ∈ Finset.range g.rDigits, 2 ^ (g.digit * j) *
       spell (fun t => (here (sc.r.bit t)).eval (ProgramCell.read V height row))
-        (g.digit * j) (g.rDigitBits j) = wordsValue P row sc.r.phys g.words := by
+        (g.digit * j) (g.rDigitBits j) = wordsValue P row sc.r.phys g.rWords := by
     have h := sum_spell (b := fun t => (here (sc.r.bit t)).eval (ProgramCell.read V height row))
-      (fun t ht => (hrb t ht).2) (T := 32 * g.words) (p := g.digit) (n := g.rDigits) le_rfl
-      (by rw [hg.rDigits, hg.yDigits]; exact le_cover hd)
+      (fun t ht => (hrb t ht).2) (T := 32 * g.rWords) (p := g.digit) (n := g.rDigits) le_rfl
+      (by rw [hf.rDigits]; exact le_cover hd)
     rw [Nat.mod_eq_of_lt (wordsValue_lt hrw)] at h
     exact h
-  have hQ : ∑ j ∈ Finset.range g.qDigits, 2 ^ (g.digit * j) *
-      spell (fun t => (here (sc.q.bit t)).eval (ProgramCell.read V height row))
-        (g.digit * j) (g.qDigitBits j) = wordsValue P row sc.q.phys g.qWords % 2 ^ g.qBits :=
-    sum_spell (fun t ht => (hqb t ht).2) (by have := hg.qWords; omega)
-      (by rw [hg.qDigits]; exact le_cover hd)
-  have hM := limbsValue_lt hws
-  rw [hg.modulusLength] at hM
-  have hMsum : ∑ i ∈ Finset.range g.limbs, 2 ^ (g.digit * g.limbDigits * i) *
-      g.modulusLimbs.getD i 0 = limbsValue g.modulus := by
-    have h := sum_digits (limbsValue g.modulus) g.limb g.limbs
-    rw [Nat.mod_eq_of_lt (lt_of_lt_of_le hM (Nat.pow_le_pow_right (by norm_num)
-      (by rw [hg.limbs]; exact le_cover hlimbPos)))] at h
-    rw [← h]
-    refine Finset.sum_congr rfl fun i hi => ?_
-    have hi := Finset.mem_range.mp hi
-    rw [hg.modulusLimbs, getD_lt (by simpa using hi), List.getElem_map, List.getElem_range, bits,
-      min_eq_left (by omega), show g.digit * g.limbDigits * i = g.limb * i by rw [hlimb]; ring]
-  rw [hX, hY, hMsum, hQ, hR] at hprod
+  rw [hX, hY, hgr.modulus, hR] at hprod
+  exact ⟨_, hprod⟩
+
+/-- Wherever the roots of one-row calls vanish, the words of r hold X·Y mod M, below M. -/
+theorem single_row {g : Geometry} (hg : g.OneRow) (hws : ∀ w ∈ g.modulus, w < 2 ^ 32)
+    {sc : SingleCols} {red : Reduction} (hred : sc.reduction = some red) {c' : Circ}
+    (hc' : c'.Sound)
+    (hx : sc.x.count = g.words) (hy : sc.y.count = g.words) (hr : sc.r.count = g.words)
+    (hq : red.q.count = g.qWords)
+    (hcar : sc.carry.count = ((g.columns - 1) * g.carryBits + 31) / 32)
+    (hb : red.borrow.count = g.words)
+    (hat : ∀ w ∈ [sc.x, sc.y, sc.r, red.q, sc.carry, red.borrow], w.At c'.sources c'.physical)
+    {P V : ℕ → ℕ → GF256} {height row : ℕ}
+    (hV : ∀ v, V v row = match (single g (Consts.new g) sc ⟨c', []⟩).circ.sources[v]? with
+      | some x => x.read P row | none => 0)
+    (htypes : ∀ c (hc : c < (single g (Consts.new g) sc ⟨c', []⟩).circ.physical.length),
+      ((single g (Consts.new g) sc ⟨c', []⟩).circ.physical[c]'hc).Contains (P c row))
+    (hvan : Vanish (ProgramCell.read V height row)
+      (single g (Consts.new g) sc ⟨c', []⟩).roots) :
+    wordsValue P row sc.r.phys g.words < limbsValue g.modulus ∧
+      wordsValue P row sc.x.phys g.words * wordsValue P row sc.y.phys g.words %
+        limbsValue g.modulus = wordsValue P row sc.r.phys g.words := by
+  have hd : 0 < g.digit := by have := hg.digit; omega
+  obtain ⟨Q, hprod⟩ := single_product hg.toFacts (hg.relations hws) hc' hx hy
+    (hr.trans hg.rWords.symm) hcar
+    (fun w hw => hat w (by simp only [List.mem_cons, List.not_mem_nil, or_false] at hw ⊢; tauto))
+    (fun red' h => by
+      rw [hred] at h
+      cases h
+      exact ⟨hq, hat _ (by simp)⟩) hV htypes hvan
+  rw [hg.rWords] at hprod
+  have hB := singleBorrows_spec (ProgramCell.read V height row) g sc.r red.borrow
+    (singleColumns g (Consts.new g) sc ⟨c', []⟩)
+  have hBf : ((List.range g.width).foldl (fun s t => singleBorrow g sc.r red.borrow t s)
+      (singleColumns g (Consts.new g) sc ⟨c', []⟩)).Le
+      (single g (Consts.new g) sc ⟨c', []⟩) := by
+    rw [single_eq, hred]
+    exact (le_spare _ _ _).trans ((le_spare _ _ _).trans (le_spare _ _ _))
+  obtain ⟨-, hsrc, hphys⟩ := (le_single g hd (Consts.new g) sc ⟨c', []⟩).2.sound hc'
+  have hreads := fun w hw => Words.reads ((hat w hw).mono hsrc hphys) hV htypes
+  obtain ⟨hrw, -, hrb⟩ := hreads sc.r (by simp)
+  obtain ⟨-, -, hbb⟩ := hreads red.borrow (by simp)
+  rw [hr] at hrw hrb
+  rw [hb] at hbb
+  have hR' : wordsValue P row sc.r.phys g.words < 2 ^ g.width := wordsValue_lt hrw
   have hsteps : ∀ t < g.width,
       toNat ((here (sc.r.bit t)).eval (ProgramCell.read V height row)) +
           (if t = 0 then 0 else
             (if t - 1 + 1 < g.width then
-              toNat ((here (sc.borrow.bit (t - 1))).eval (ProgramCell.read V height row))
+              toNat ((here (red.borrow.bit (t - 1))).eval (ProgramCell.read V height row))
             else 0)) ≤
         ((g.rMax.getD (t / 32) 0).testBit (t % 32)).toNat +
           2 * (if t + 1 < g.width then
-            toNat ((here (sc.borrow.bit t)).eval (ProgramCell.read V height row)) else 0) := by
+            toNat ((here (red.borrow.bit t)).eval (ProgramCell.read V height row)) else 0) := by
     intro t ht
     obtain ⟨s₁, hs₁, hP⟩ := hB.2 t ht
-    have hstep := borrow_nat (ProgramCell.read V height row) g sc
+    have hstep := borrow_nat (ProgramCell.read V height row) g sc.r red.borrow
       (hP (Vanish.of_le _ (hs₁.trans hBf) hvan)) (hrb t ht).1 (fun _ => (hbb (t - 1) (by
         unfold Geometry.width at ht
         omega)).1)
@@ -692,7 +771,7 @@ theorem single_row {g : Geometry} (hg : g.OneRow) (hws : ∀ w ∈ g.modulus, w 
     (fun t => toNat ((here (sc.r.bit t)).eval (ProgramCell.read V height row)))
     (fun t => ((g.rMax.getD (t / 32) 0).testBit (t % 32)).toNat)
     (fun t => if t + 1 < g.width then
-      toNat ((here (sc.borrow.bit t)).eval (ProgramCell.read V height row)) else 0) g.width hsteps
+      toNat ((here (red.borrow.bit t)).eval (ProgramCell.read V height row)) else 0) g.width hsteps
   beta_reduce at hchain
   rw [ite_eq_right hwpos, ite_eq_right (show ¬(g.width - 1 + 1 < g.width) by omega), mul_zero,
     add_zero] at hchain
@@ -722,23 +801,48 @@ theorem single_row {g : Geometry} (hg : g.OneRow) (hws : ∀ w ∈ g.modulus, w 
   refine ⟨hRlt, ?_⟩
   rw [hprod, add_comm, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt hRlt]
 
+/-- Wherever the roots of unreduced one-row calls vanish, the words of r hold the product X·Y. -/
+theorem whole_row {g : Geometry} (hg : g.Whole) {sc : SingleCols} (hred : sc.reduction = none)
+    {c' : Circ} (hc' : c'.Sound)
+    (hx : sc.x.count = g.words) (hy : sc.y.count = g.words) (hr : sc.r.count = g.rWords)
+    (hcar : sc.carry.count = ((g.columns - 1) * g.carryBits + 31) / 32)
+    (hat : ∀ w ∈ [sc.x, sc.y, sc.r, sc.carry], w.At c'.sources c'.physical)
+    {P V : ℕ → ℕ → GF256} {height row : ℕ}
+    (hV : ∀ v, V v row = match (single g (Consts.new g) sc ⟨c', []⟩).circ.sources[v]? with
+      | some x => x.read P row | none => 0)
+    (htypes : ∀ c (hc : c < (single g (Consts.new g) sc ⟨c', []⟩).circ.physical.length),
+      ((single g (Consts.new g) sc ⟨c', []⟩).circ.physical[c]'hc).Contains (P c row))
+    (hvan : Vanish (ProgramCell.read V height row)
+      (single g (Consts.new g) sc ⟨c', []⟩).roots) :
+    wordsValue P row sc.x.phys g.words * wordsValue P row sc.y.phys g.words =
+      wordsValue P row sc.r.phys g.rWords := by
+  obtain ⟨Q, hprod⟩ := single_product hg.toFacts hg.relations hc' hx hy hr hcar hat
+    (fun red h => by rw [hred] at h; cases h) hV htypes hvan
+  simpa [hg.modulus, limbsValue] using hprod
+
 /-! ## Keys on the bus -/
 
 /-- The integer that `count` words of key `k` spell, starting at word `start`. -/
 def keyValue (k : List GF256) (start count : ℕ) : ℕ :=
   limbsValue (((k.drop start).take count).map toNat)
 
-/-- The modulus of key `k` under `p`, the fixed one or the key's fourth group of words. -/
+/-- The modulus of key `k` under `p`, the fixed one or the key's
+fourth group of words, and 0 when `p` does not reduce. -/
 def keyModulus (p : Params) (k : List GF256) : ℕ :=
   match p.modulus with
   | .fixed ws => limbsValue ws
   | .onBus => keyValue k (3 * p.words) p.words
+  | .unreduced => 0
 
-/-- The words of key `k` spell X, Y and R, with R below M and equal to X·Y mod M. -/
+/-- The words of key `k` spell X, Y and R, with R the whole product X·Y when
+`p` does not reduce, and otherwise R below M and equal to X·Y mod M. -/
 def Answers (p : Params) (k : List GF256) : Prop :=
-  keyValue k (2 * p.words) p.words < keyModulus p k ∧
-    keyValue k 0 p.words * keyValue k p.words p.words % keyModulus p k =
-      keyValue k (2 * p.words) p.words
+  match p.modulus with
+  | .unreduced => keyValue k 0 p.words * keyValue k p.words p.words =
+      keyValue k (2 * p.words) (2 * p.words)
+  | .fixed _ | .onBus => keyValue k (2 * p.words) p.words < keyModulus p k ∧
+      keyValue k 0 p.words * keyValue k p.words p.words % keyModulus p k =
+        keyValue k (2 * p.words) p.words
 
 theorem spec_slots (cols : Cols) :
     (spec cols).slots = cols.busValues.map Slot.column ++ [.emitRank] := by
@@ -769,35 +873,52 @@ theorem keyValue_cols {k : List GF256} {V : ℕ → ℕ → GF256} {row start co
 
 /-! ## The one-row table -/
 
-/-- For calls of one row, `Decl.declare` lays out six word groups of the sizes `single` reads. -/
+/-- For calls of one row, `Decl.declare` lays out word groups of the sizes
+`single` reads, q and the borrows among them when the table reduces. -/
 theorem declare_single {g : Geometry} (hs : g.shape = .single) :
     ∃ sc : SingleCols, (Decl.declare g ⟨[], 0, none, []⟩).1 = .single sc ∧
       (Decl.declare g ⟨[], 0, none, []⟩).2.Sound ∧
-      sc.x.count = g.words ∧ sc.y.count = g.words ∧ sc.r.count = g.words ∧
-      sc.q.count = g.qWords ∧ sc.carry.count = ((g.columns - 1) * g.carryBits + 31) / 32 ∧
-      sc.borrow.count = g.words ∧
-      ∀ w ∈ [sc.x, sc.y, sc.r, sc.q, sc.carry, sc.borrow],
+      sc.x.count = g.words ∧ sc.y.count = g.words ∧ sc.r.count = g.rWords ∧
+      sc.carry.count = ((g.columns - 1) * g.carryBits + 31) / 32 ∧
+      (∀ w ∈ [sc.x, sc.y, sc.r, sc.carry],
         w.At (Decl.declare g ⟨[], 0, none, []⟩).2.sources
-          (Decl.declare g ⟨[], 0, none, []⟩).2.physical := by
+          (Decl.declare g ⟨[], 0, none, []⟩).2.physical) ∧
+      (g.reduces = true → ∃ red, sc.reduction = some red ∧ red.q.count = g.qWords ∧
+        red.borrow.count = g.words ∧ ∀ w ∈ [red.q, red.borrow],
+          w.At (Decl.declare g ⟨[], 0, none, []⟩).2.sources
+            (Decl.declare g ⟨[], 0, none, []⟩).2.physical) ∧
+      (g.reduces = false → sc.reduction = none) := by
   simp only [Decl.declare, hs]
   obtain ⟨h1, n1, -, -, a1⟩ := Decl.words_spec Circ.sound_empty g.words
   obtain ⟨h2, n2, s2, p2, a2⟩ := Decl.words_spec h1 g.words
-  obtain ⟨h3, n3, s3, p3, a3⟩ := Decl.words_spec h2 g.words
-  obtain ⟨h4, n4, s4, p4, a4⟩ := Decl.words_spec h3 g.qWords
-  obtain ⟨h5, n5, s5, p5, a5⟩ := Decl.words_spec h4 (((g.columns - 1) * g.carryBits + 31) / 32)
-  obtain ⟨h6, n6, s6, p6, a6⟩ := Decl.words_spec h5 g.words
-  obtain ⟨h7, s7, p7, -⟩ := Decl.flag_spec h6
-  refine ⟨_, rfl, h7, n1, n2, n3, n4, n5, n6, ?_⟩
-  simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq]
-  exact ⟨a1.mono (s2.trans (s3.trans (s4.trans (s5.trans (s6.trans s7)))))
-      (p2.trans (p3.trans (p4.trans (p5.trans (p6.trans p7))))),
-    a2.mono (s3.trans (s4.trans (s5.trans (s6.trans s7)))) (p3.trans (p4.trans (p5.trans
-      (p6.trans p7)))),
-    a3.mono (s4.trans (s5.trans (s6.trans s7))) (p4.trans (p5.trans (p6.trans p7))),
-    a4.mono (s5.trans (s6.trans s7)) (p5.trans (p6.trans p7)),
-    a5.mono (s6.trans s7) (p6.trans p7), a6.mono s7 p7⟩
+  obtain ⟨h3, n3, s3, p3, a3⟩ := Decl.words_spec h2 g.rWords
+  cases hred : g.reduces with
+  | true =>
+    obtain ⟨h4, n4, s4, p4, a4⟩ := Decl.words_spec h3 g.qWords
+    obtain ⟨h5, n5, s5, p5, a5⟩ := Decl.words_spec h4 (((g.columns - 1) * g.carryBits + 31) / 32)
+    obtain ⟨h6, n6, s6, p6, a6⟩ := Decl.words_spec h5 g.words
+    obtain ⟨h7, s7, p7, -⟩ := Decl.flag_spec h6
+    refine ⟨_, rfl, h7, n1, n2, n3, n5, ?_, fun _ => ⟨_, rfl, n4, n6, ?_⟩, fun h => by cases h⟩
+    · simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq]
+      exact ⟨a1.mono (s2.trans (s3.trans (s4.trans (s5.trans (s6.trans s7)))))
+          (p2.trans (p3.trans (p4.trans (p5.trans (p6.trans p7))))),
+        a2.mono (s3.trans (s4.trans (s5.trans (s6.trans s7)))) (p3.trans (p4.trans (p5.trans
+          (p6.trans p7)))),
+        a3.mono (s4.trans (s5.trans (s6.trans s7))) (p4.trans (p5.trans (p6.trans p7))),
+        a5.mono (s6.trans s7) (p6.trans p7)⟩
+    · simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq]
+      exact ⟨a4.mono (s5.trans (s6.trans s7)) (p5.trans (p6.trans p7)), a6.mono s7 p7⟩
+  | false =>
+    obtain ⟨h5, n5, s5, p5, a5⟩ := Decl.words_spec h3 (((g.columns - 1) * g.carryBits + 31) / 32)
+    obtain ⟨h7, s7, p7, -⟩ := Decl.flag_spec h5
+    refine ⟨_, rfl, h7, n1, n2, n3, n5, ?_, fun h => (by cases h), fun _ => rfl⟩
+    simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq]
+    exact ⟨a1.mono (s2.trans (s3.trans (s5.trans s7))) (p2.trans (p3.trans (p5.trans p7))),
+      a2.mono (s3.trans (s5.trans s7)) (p3.trans (p5.trans p7)),
+      a3.mono (s5.trans s7) (p5.trans p7), a5.mono s7 p7⟩
 
-/-- When the table holds for calls of one row, the key of each row spells R = X·Y mod M. -/
+/-- When the table holds for calls of one row, the key of each row spells R = X·Y
+in a table that does not reduce, and R = X·Y mod M below M in one that does. -/
 theorem single_answers {p : Params} {calls : ℕ} {t : Table} (ht : table p calls = some t)
     {g : Geometry} (hgeo : Geometry.new p = some g) (hs : g.shape = .single)
     (hws : ∀ ws, p.modulus = .fixed ws → ∀ w ∈ ws, w < 2 ^ 32)
@@ -805,9 +926,9 @@ theorem single_answers {p : Params} {calls : ℕ} {t : Table} (ht : table p call
     {e : Endpoint} (he : (e.busId, e.spec) ∈ t.buses) (hV : e.V = t.virtualTrace P)
     {x : ℕ} (hx : x < 2 ^ n) : Answers p (e.key x) := by
   obtain ⟨hwords, hsingle, -⟩ := Geometry.new_spec hgeo
-  obtain ⟨hmod, hg⟩ := hsingle hs
-  obtain ⟨sc, hdecl, hc', hxc, hyc, hrc, hqc, hcc, hbc, hat⟩ := declare_single hs
-  have hd : 0 < g.digit := by have := hg.digit; omega
+  obtain ⟨sc, hdecl, hc', hxc, hyc, hrc, hcc, hat, hsome, hnone⟩ := declare_single hs
+  have hd : 0 < g.digit := by
+    rcases hsingle hs with ⟨-, hg⟩ | ⟨-, hg⟩ <;> (have := hg.digit; omega)
   set c' := (Decl.declare g ⟨[], 0, none, []⟩).2
   have hdecl' : Decl.declare g ⟨[], 0, none, []⟩ = (.single sc, c') := Prod.ext hdecl rfl
   have hbuild : build g (Consts.new g) = (.single sc,
@@ -834,8 +955,6 @@ theorem single_answers {p : Params} {calls : ℕ} {t : Table} (ht : table p call
     have hvan : Vanish (ProgramCell.read e.V (2 ^ n) x) s.roots := by
       rw [hV]
       exact (holds_emit _ _ _).mp hh.2.1 x hx
-    have hws' : ∀ w ∈ g.modulus, w < 2 ^ 32 := hws _ hmod
-    obtain ⟨hlt, heq⟩ := single_row hg hws' hc' hxc hyc hrc hqc hcc hbc hat hV' htypes hvan
     simp only [List.mem_singleton, Prod.mk.injEq] at he
     have hkey : e.key x = (sc.x.cols ++ sc.y.cols ++ sc.r.cols).map (e.V · x) ++ [e.clock x] := by
       simp only [Endpoint.key, he.2, spec_slots, Cols.busValues, List.map_append, List.map_map]
@@ -851,15 +970,31 @@ theorem single_answers {p : Params} {calls : ℕ} {t : Table} (ht : table p call
       nth_rw 2 [show sc.x.cols.length = sc.y.count by rw [hlen, hxc, hyc]]
       rw [← hyc]
       exact keyValue_words sc.x.cols sc.y _ (by rw [hkey]; simp; rfl) (hwhole sc.y (by simp))
-    have hR : keyValue (e.key x) (2 * p.words) p.words = wordsValue P x sc.r.phys g.words := by
+    have hR : keyValue (e.key x) (2 * p.words) g.rWords = wordsValue P x sc.r.phys g.rWords := by
       rw [show 2 * p.words = (sc.x.cols ++ sc.y.cols).length by
-          simp [hlen, hxc, hyc, hwords]; ring,
-        show p.words = sc.r.count by rw [hrc, hwords], ← hrc]
+          simp [hlen, hxc, hyc, hwords]; ring, ← hrc]
       exact keyValue_words (sc.x.cols ++ sc.y.cols) sc.r _ (by rw [hkey]; simp; rfl)
         (hwhole sc.r (by simp))
-    simp only [Answers, keyModulus, hmod]
-    rw [hX, hY, hR]
-    exact ⟨hlt, heq⟩
+    rcases hsingle hs with ⟨hmod, hg⟩ | ⟨hmod, hg⟩
+    · obtain ⟨red, hred, hqc, hbc, hat'⟩ := hsome hg.reduces
+      obtain ⟨hlt, heq⟩ := single_row hg (hws _ hmod) hred hc' hxc hyc (hrc.trans hg.rWords)
+        hqc hcc hbc (fun w hw => by
+          simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
+          rcases hw with rfl | rfl | rfl | rfl | rfl | rfl
+          exacts [hat _ (by simp), hat _ (by simp), hat _ (by simp), hat' _ (by simp),
+            hat _ (by simp), hat' _ (by simp)]) hV' htypes hvan
+      have hR' : keyValue (e.key x) (2 * p.words) p.words = wordsValue P x sc.r.phys g.words := by
+        rw [← hg.rWords, ← hR, hg.rWords, hwords]
+      simp only [Answers, keyModulus, hmod]
+      rw [hX, hY, hR']
+      exact ⟨hlt, heq⟩
+    · have heq := whole_row hg (hnone hg.reduces) hc' hxc hyc hrc hcc hat hV' htypes hvan
+      have hR' : keyValue (e.key x) (2 * p.words) (2 * p.words) =
+          wordsValue P x sc.r.phys g.rWords := by
+        rw [← hR, hg.rWords, hwords]
+      simp only [Answers, hmod]
+      rw [hX, hY, hR']
+      exact heq
 
 /-! ## Cells of calls of several rows -/
 
@@ -1951,7 +2086,7 @@ theorem SystolicCall.column {g : Geometry} (hg : g.ManyRows) {sc : SystolicCols}
         omega)).1
     · unfold Geometry.modulusLimbMax
       rw [hg.modulusLimbs, hg.modulus]
-      simp only [List.getElem?_nil, ↓reduceIte]
+      simp only [List.getElem?_nil, hg.reduces, and_self, ↓reduceIte]
       exact le_mask (hlb i) (hhead sc.m (by simp) i hi)
     · unfold qDigitAt
       rw [ite_eq_left hj']
@@ -1961,7 +2096,7 @@ theorem SystolicCall.column {g : Geometry} (hg : g.ManyRows) {sc : SystolicCols}
         have := hg.qWords
         omega)).1
     · split_ifs
-      · exact digit_lt (hval sc.r (by simp))
+      · exact digit_lt (by rw [hg.rWords]; exact hval sc.r (by simp))
       · positivity
   · have hcy : g.limbDigits * (g.limbs - 1) + g.yDigits - 1 < g.columns := by
       rw [hg.columns]
@@ -2651,13 +2786,14 @@ theorem systolic_answers {p : Params} {calls : ℕ} {t : Table} (ht : table p ca
 
 /-! ## Either shape -/
 
-/-- Every table sharing the modmul table's fields and root values gives R = X·Y mod M
-on each key it emits with nonzero M, in calls of either shape. -/
+/-- Every table sharing the modmul table's fields and root values gives R = X·Y on each key it emits
+when it does not reduce, and R = X·Y mod M when it does and M is nonzero, in either shape. -/
 theorem table_multiplies {p : Params} {calls : ℕ} {t u : Table} (ht : table p calls = some t)
     (hu : t.SameRoots u) (hws : ∀ ws, p.modulus = .fixed ws → ∀ w ∈ ws, w < 2 ^ 32)
     {P : ℕ → ℕ → GF256} {n : ℕ} {pub : List GF256} (hadm : u.Admits n) (hh : u.Holds P n pub)
     {e : Endpoint} (he : (e.busId, e.spec) ∈ u.buses) (hV : e.V = u.virtualTrace P)
-    {x : ℕ} (hx : x < 2 ^ n) (hmult : e.mult x ≠ 0) (hM : keyModulus p (e.key x) ≠ 0) :
+    {x : ℕ} (hx : x < 2 ^ n) (hmult : e.mult x ≠ 0)
+    (hM : p.modulus = .unreduced ∨ keyModulus p (e.key x) ≠ 0) :
     Answers p (e.key x) := by
   have hht := (hu.holds_iff P n pub).mpr hh
   obtain ⟨ast, rfl, -⟩ := hu
@@ -2670,6 +2806,9 @@ theorem table_multiplies {p : Params} {calls : ℕ} {t u : Table} (ht : table p 
     | some g => exact ⟨g, rfl⟩
   cases hs : g.shape with
   | single => exact single_answers ht hgeo hs hws hht he hV hx
-  | systolic => exact systolic_answers ht hgeo hs hadm.2.2.2.1 hht he hV hx hmult hM
+  | systolic =>
+    have hmod := ((Geometry.new_spec hgeo).2.2 hs).1
+    exact systolic_answers ht hgeo hs hadm.2.2.2.1 hht he hV hx hmult
+      (hM.resolve_left (by simp [hmod]))
 
 end HekateGadgets.Modmul

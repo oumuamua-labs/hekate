@@ -354,12 +354,17 @@ def singleChain (g : Geometry) (k : Consts) (c : SingleCols) (frob : List (List 
   chain g k [(gamma k (gammas.getD col none)).scaled k.kappa] (singleItems g k c frob col)
     (.check (frobGamma k (gammas.getD (col + 1) none))) s
 
+/-- The state `single` reaches once it has pushed every column's chain. -/
+def singleColumns (g : Geometry) (k : Consts) (c : SingleCols) (s : State) : State :=
+  (List.range g.columns).foldl (singleChain g k c (singleFrobs g c s).1
+    (singleGammas g k c (singleFrobs g c s).2).1) (singleGammas g k c (singleFrobs g c s).2).2
+
 theorem single_eq (g : Geometry) (k : Consts) (c : SingleCols) (s : State) :
-    single g k c s = spare c.borrow (g.width - 1) (spare c.carry ((g.columns - 1) * g.carryBits)
-      (spare c.q g.qBits ((List.range g.width).foldl (fun s t => singleBorrow g c t s)
-        ((List.range g.columns).foldl (singleChain g k c (singleFrobs g c s).1
-          (singleGammas g k c (singleFrobs g c s).2).1)
-          (singleGammas g k c (singleFrobs g c s).2).2)))) := rfl
+    single g k c s = match c.reduction with
+      | some red => spare red.borrow (g.width - 1) (spare c.carry
+          ((g.columns - 1) * g.carryBits) (spare red.q g.qBits ((List.range g.width).foldl
+            (fun s t => singleBorrow g c.r red.borrow t s) (singleColumns g k c s))))
+      | none => spare c.carry ((g.columns - 1) * g.carryBits) (singleColumns g k c s) := rfl
 
 theorem singleFrobs_spec (g : Geometry) (hd : 0 < g.digit) (c : SingleCols) (s : State) :
     s.Le (singleFrobs g c s).2 ∧ (singleFrobs g c s).1.length = g.limbs ∧
@@ -458,39 +463,45 @@ theorem singleChains_spec (g : Geometry) (k : Consts) (c : SingleCols) (frob : L
   exact ⟨_, h₁, hP⟩
 
 /-- The equation of bit `t` of the borrow chain, which subtracts r from M − 1. -/
-def SingleBorrowEq (g : Geometry) (c : SingleCols) (t : ℕ) : Prop :=
+def SingleBorrowEq (g : Geometry) (r borrow : Words) (t : ℕ) : Prop :=
   let a := (g.rMax.getD (t / 32) 0).testBit (t % 32)
-  let carryIn := if t = 0 then Lin.zero else Lin.cell (here (c.borrow.bit (t - 1)))
-  let carryOut := if t + 1 < g.width then Lin.cell (here (c.borrow.bit t)) else Lin.zero
+  let carryIn := if t = 0 then Lin.zero else Lin.cell (here (borrow.bit (t - 1)))
+  let carryOut := if t + 1 < g.width then Lin.cell (here (borrow.bit t)) else Lin.zero
   (carryOut.plus carryIn).eval read =
     ((Lin.const (if a then 0 else 1)).plus carryIn).eval read *
-      ((Lin.cell (here (c.r.bit t))).plus carryIn).eval read
+      ((Lin.cell (here (r.bit t))).plus carryIn).eval read
 
-theorem singleBorrows_spec (g : Geometry) (c : SingleCols) (s : State) :
-    s.Le ((List.range g.width).foldl (fun s t => singleBorrow g c t s) s) ∧
+theorem singleBorrows_spec (g : Geometry) (r borrow : Words) (s : State) :
+    s.Le ((List.range g.width).foldl (fun s t => singleBorrow g r borrow t s) s) ∧
       ∀ t < g.width, ∃ s₁ : State,
-        s₁.Le ((List.range g.width).foldl (fun s t => singleBorrow g c t s) s) ∧
-        (Vanish read s₁.roots → SingleBorrowEq read g c t) := by
-  have hstep : ∀ (s : State) t, s.Le (singleBorrow g c t s) ∧
-      (Vanish read (singleBorrow g c t s).roots → SingleBorrowEq read g c t) := by
+        s₁.Le ((List.range g.width).foldl (fun s t => singleBorrow g r borrow t s) s) ∧
+        (Vanish read s₁.roots → SingleBorrowEq read g r borrow t) := by
+  have hstep : ∀ (s : State) t, s.Le (singleBorrow g r borrow t s) ∧
+      (Vanish read (singleBorrow g r borrow t s).roots → SingleBorrowEq read g r borrow t) := by
     intro s t
     refine ⟨le_push _ _, fun hv => ?_⟩
     have := product_eq read hv
     simpa [SingleBorrowEq, Form.eval_product] using this
   refine ⟨foldl_le _ (fun s t => (hstep s t).1) _ s, fun t ht => ?_⟩
-  obtain ⟨s₀, -, h₁, hP⟩ := foldl_spec (fun s t => singleBorrow g c t s)
-    (fun t _ s₁ => Vanish read s₁.roots → SingleBorrowEq read g c t) hstep
+  obtain ⟨s₀, -, h₁, hP⟩ := foldl_spec (fun s t => singleBorrow g r borrow t s)
+    (fun t _ s₁ => Vanish read s₁.roots → SingleBorrowEq read g r borrow t) hstep
     (List.range g.width) s t (List.mem_range.mpr ht)
   exact ⟨_, h₁, hP⟩
 
-theorem le_single (g : Geometry) (hd : 0 < g.digit) (k : Consts) (c : SingleCols) (s : State) :
-    s.Le (single g k c s) := by
+theorem singleColumns_le (g : Geometry) (k : Consts) (c : SingleCols) (s : State) :
+    (singleColumns g k c s).Le (single g k c s) := by
   rw [single_eq]
-  exact (singleFrobs_spec (fun _ => 0) g hd c s).1.trans
+  cases c.reduction with
+  | some red =>
+    exact (singleBorrows_spec (fun _ => 0) g c.r red.borrow _).1.trans ((le_spare _ _ _).trans
+      ((le_spare _ _ _).trans (le_spare _ _ _)))
+  | none => exact le_spare _ _ _
+
+theorem le_single (g : Geometry) (hd : 0 < g.digit) (k : Consts) (c : SingleCols) (s : State) :
+    s.Le (single g k c s) :=
+  (singleFrobs_spec (fun _ => 0) g hd c s).1.trans
     ((singleGammas_spec (fun _ => 0) g k c _).1.trans
-      ((singleChains_spec (fun _ => 0) g k c _ _ _).1.trans
-        ((singleBorrows_spec (fun _ => 0) g c _).1.trans ((le_spare _ _ _).trans
-          ((le_spare _ _ _).trans (le_spare _ _ _))))))
+      ((singleChains_spec (fun _ => 0) g k c _ _ _).1.trans (singleColumns_le g k c s)))
 
 /-! ## Calls of several rows -/
 

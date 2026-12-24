@@ -573,13 +573,15 @@ theorem singleItems_eq (g : Geometry) (c : SingleCols) (frob : List (List Cell))
             Item.factor ⟨here (c.y.bit (g.digit * (col - g.limbDigits * y.2) + s)),
               .cell (y.1.getD s (here 0))⟩
         else []) ++
-      (((Consts.new g).fixedSteps.zipIdx.takeWhile fun y =>
-        decide (g.limbDigits * y.2 ≤ col)).flatMap fun y =>
-          if col - g.limbDigits * y.2 < g.qDigits ∧ y.1 ≠ [] then
-            (List.range (g.qDigitBits (col - g.limbDigits * y.2))).map fun s =>
-              Item.factor ⟨here (c.q.bit (g.digit * (col - g.limbDigits * y.2) + s)),
-                .const (y.1.getD s 0)⟩
-          else []) ++
+      (match c.reduction with
+        | some red => ((Consts.new g).fixedSteps.zipIdx.takeWhile fun y =>
+            decide (g.limbDigits * y.2 ≤ col)).flatMap fun y =>
+              if col - g.limbDigits * y.2 < g.qDigits ∧ y.1 ≠ [] then
+                (List.range (g.qDigitBits (col - g.limbDigits * y.2))).map fun s =>
+                  Item.factor ⟨here (red.q.bit (g.digit * (col - g.limbDigits * y.2) + s)),
+                    .const (y.1.getD s 0)⟩
+              else []
+        | none => []) ++
       (if col < g.rDigits then
         (List.range (g.rDigitBits col)).map fun s =>
           bitFactor (here (c.r.bit (g.digit * col + s))) (npow2.getD s 0)
@@ -614,22 +616,22 @@ theorem fixedSteps_getElem (g : Geometry) {i : ℕ} (h : i < (Consts.new g).fixe
         (List.range g.digit).map fun s => frobenius (limbInverse g.modulusLimbs[i]) s ^^^ 1 :=
   ⟨by simpa [Consts.new] using h, by simp [Consts.new, limbInverse]⟩
 
-theorem prod_qItems (g : Geometry) (c : SingleCols) (col : ℕ) (hd : 0 < g.digit)
+theorem prod_qItems (g : Geometry) (q : Words) (col : ℕ) (hd : 0 < g.digit)
     (hd128 : g.digit ≤ 128) (hqd : ∀ j, g.qDigitBits j ≤ g.digit)
     (hqb : ∀ j < g.qDigits, ∀ s < g.qDigitBits j,
-      IsBit ((here (c.q.bit (g.digit * j + s))).eval read))
+      IsBit ((here (q.bit (g.digit * j + s))).eval read))
     (hml : ∀ m ∈ g.modulusLimbs, m < 2 ^ 128) :
     ((((Consts.new g).fixedSteps.zipIdx.takeWhile fun y =>
         decide (g.limbDigits * y.2 ≤ col)).flatMap fun y =>
           if col - g.limbDigits * y.2 < g.qDigits ∧ y.1 ≠ [] then
             (List.range (g.qDigitBits (col - g.limbDigits * y.2))).map fun s =>
-              Item.factor ⟨here (c.q.bit (g.digit * (col - g.limbDigits * y.2) + s)),
+              Item.factor ⟨here (q.bit (g.digit * (col - g.limbDigits * y.2) + s)),
                 .const (y.1.getD s 0)⟩
           else []).map (Item.eval read)).prod =
       generator256⁻¹ ^ ∑ i ∈ Finset.range (Consts.new g).fixedSteps.length,
         if g.limbDigits * i ≤ col then
           (if col - g.limbDigits * i < g.qDigits then
-            g.modulusLimbs.getD i 0 * spell (fun t => (here (c.q.bit t)).eval read)
+            g.modulusLimbs.getD i 0 * spell (fun t => (here (q.bit t)).eval read)
               (g.digit * (col - g.limbDigits * i)) (g.qDigitBits (col - g.limbDigits * i))
           else 0) else 0 := by
   refine prod_flatMap_takeWhile read _ (fun _ => rfl) _ _ _ fun y hy => ?_
@@ -646,16 +648,16 @@ theorem prod_qItems (g : Geometry) (c : SingleCols) (col : ℕ) (hd : 0 < g.digi
     · rw [ite_eq_right hm, ite_eq_left ⟨hj, by simp; omega⟩]
       have hm128 := hml _ (List.getElem_mem hi)
       have hfactors : ∀ s ∈ List.range (g.qDigitBits (col - g.limbDigits * y.2)),
-          Item.factor ⟨here (c.q.bit (g.digit * (col - g.limbDigits * y.2) + s)),
+          Item.factor ⟨here (q.bit (g.digit * (col - g.limbDigits * y.2) + s)),
             .const (((List.range g.digit).map fun s =>
               frobenius (limbInverse g.modulusLimbs[y.2]) s ^^^ 1).getD s 0)⟩ =
-          bitFactor (here (c.q.bit (g.digit * (col - g.limbDigits * y.2) + s)))
+          bitFactor (here (q.bit (g.digit * (col - g.limbDigits * y.2) + s)))
             (frobenius (limbInverse g.modulusLimbs[y.2]) s) := by
         intro s hs
         have hs := lt_of_lt_of_le (List.mem_range.mp hs) (hqd _)
         rw [getD_lt (by simpa using hs), List.getElem_map, List.getElem_range]
         rfl
-      rw [List.map_congr_left hfactors, prod_bitFactors read c.q _ _ _ (fun s hs => hqb _ hj s hs)
+      rw [List.map_congr_left hfactors, prod_bitFactors read q _ _ _ (fun s hs => hqb _ hj s hs)
         (fun _ _ => frobenius_lt (limbInverse_lt _) _) (x := generator256⁻¹ ^ g.modulusLimbs[y.2])
         fun s hs => by
           rw [ofNat_frobenius (limbInverse_lt _), ofNat_limbInverse hm128,
@@ -736,6 +738,21 @@ def colSum (L col n D : ℕ) (u v : ℕ → ℕ) : ℕ :=
   ∑ i ∈ Finset.range n,
     if L * i ≤ col then (if col - L * i < D then u i * v (col - L * i) else 0) else 0
 
+/-- Digit `j` of q in a one-row table, read from its bits, and 0 when the table does not reduce. -/
+def qDigit (g : Geometry) (c : SingleCols) (j : ℕ) : ℕ :=
+  match c.reduction with
+  | some red => spell (fun t => (here (red.q.bit t)).eval read) (g.digit * j) (g.qDigitBits j)
+  | none => 0
+
+theorem qDigit_lt (g : Geometry) (c : SingleCols) {j : ℕ}
+    (hb : ∀ red, c.reduction = some red → ∀ s < g.qDigitBits j,
+      IsBit ((here (red.q.bit (g.digit * j + s))).eval read)) :
+    qDigit read g c j < 2 ^ g.qDigitBits j := by
+  unfold qDigit
+  cases hc : c.reduction with
+  | some red => exact spell_lt _ (hb red hc)
+  | none => positivity
+
 /-- Column `col` multiplies to G^(xy sum) over G raised to its Mq sum plus its digit of r. -/
 theorem prod_singleItems (g : Geometry) (c : SingleCols) (frob : List (List Cell)) (col : ℕ)
     (xl : ℕ → ℕ) (hd : 0 < g.digit) (hd128 : g.digit ≤ 128)
@@ -743,8 +760,8 @@ theorem prod_singleItems (g : Geometry) (c : SingleCols) (frob : List (List Cell
     (hrd : g.rDigitBits col ≤ 128)
     (hyb : ∀ j < g.yDigits, ∀ s < g.yDigitBits j,
       IsBit ((here (c.y.bit (g.digit * j + s))).eval read))
-    (hqb : ∀ j < g.qDigits, ∀ s < g.qDigitBits j,
-      IsBit ((here (c.q.bit (g.digit * j + s))).eval read))
+    (hqb : ∀ red, c.reduction = some red → ∀ j < g.qDigits, ∀ s < g.qDigitBits j,
+      IsBit ((here (red.q.bit (g.digit * j + s))).eval read))
     (hrb : ∀ s < g.rDigitBits col, IsBit ((here (c.r.bit (g.digit * col + s))).eval read))
     (hml : ∀ m ∈ g.modulusLimbs, m < 2 ^ 128)
     (hfrob : ∀ y ∈ frob.zipIdx, ∀ s < g.digit,
@@ -753,16 +770,18 @@ theorem prod_singleItems (g : Geometry) (c : SingleCols) (frob : List (List Cell
       generator256 ^ colSum g.limbDigits col frob.length g.yDigits xl
           (fun j => spell (fun t => (here (c.y.bit t)).eval read) (g.digit * j) (g.yDigitBits j)) *
         generator256⁻¹ ^ (colSum g.limbDigits col (Consts.new g).fixedSteps.length g.qDigits
-            (fun i => g.modulusLimbs.getD i 0)
-            (fun j => spell (fun t => (here (c.q.bit t)).eval read) (g.digit * j)
-              (g.qDigitBits j)) +
+            (fun i => g.modulusLimbs.getD i 0) (qDigit read g c) +
           if col < g.rDigits then
             spell (fun t => (here (c.r.bit t)).eval read) (g.digit * col) (g.rDigitBits col)
           else 0) := by
   rw [singleItems_eq, List.map_append, List.map_append, List.prod_append, List.prod_append,
-    prod_yItems read g c frob col xl hyd hyb hfrob, prod_qItems read g c col hd hd128 hqd hqb hml,
-    prod_rItems read g c col hrd hrb, mul_assoc, ← pow_add]
-  simp only [colSum]
+    prod_yItems read g c frob col xl hyd hyb hfrob, prod_rItems read g c col hrd hrb]
+  unfold qDigit
+  cases hc : c.reduction with
+  | some red =>
+    rw [prod_qItems read g red.q col hd hd128 hqd (hqb red hc) hml, mul_assoc, ← pow_add]
+    simp only [colSum]
+  | none => simp [colSum]
 
 theorem sum_shifted (d L i C D u : ℕ) (v : ℕ → ℕ) (h : L * i + D ≤ C) :
     ∑ col ∈ Finset.range C, 2 ^ (d * col) *

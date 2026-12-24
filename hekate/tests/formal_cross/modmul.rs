@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use hekate_core::trace::ColumnType;
 use hekate_gadgets::chiplets::modmul::air::{Cell, Form, Plan, Root, Step};
 use hekate_gadgets::chiplets::modmul::{
-    ModmulChiplet, ModmulParams, Modulus, PALLAS_P, PALLAS_Q, RSA_2048, RSA_3072, RSA_4096,
+    ModmulChiplet, ModmulParams, Modulus, PALLAS_P, PALLAS_Q, PRODUCT_64, PRODUCT_768,
+    PRODUCT_7040, RSA_2048, RSA_3072, RSA_4096,
 };
 use hekate_math::{Block256, Flat, HardwareField};
 use hekate_program::circuit::CircuitProgram;
@@ -52,7 +53,7 @@ const PUBLIC: ModmulParams = ModmulParams {
     modulus: Modulus::Public,
 };
 
-const SETS: [(ModmulParams, &[usize]); 29] = [
+const SETS: [(ModmulParams, &[usize]); 34] = [
     (FIXED, &[1]),
     (
         ModmulParams {
@@ -209,6 +210,28 @@ const SETS: [(ModmulParams, &[usize]); 29] = [
         },
         &[1],
     ),
+    (PRODUCT_64, &[1, 3]),
+    (PRODUCT_768, &[1]),
+    (PRODUCT_7040, &[1]),
+    (
+        ModmulParams {
+            name: "FormalModmulProduct768",
+            bus_id: "formal_modmul_product768",
+            limbs_per_row: 1,
+            ..PRODUCT_768
+        },
+        &[1],
+    ),
+    (
+        ModmulParams {
+            name: "FormalModmulProduct7040",
+            bus_id: "formal_modmul_product7040",
+            digit_bits: 32,
+            limb_digits: 3,
+            ..PRODUCT_7040
+        },
+        &[1],
+    ),
 ];
 
 struct PlanHash<'a> {
@@ -340,6 +363,7 @@ fn write_params(out: &mut String, p: &ModmulParams) {
                 write!(out, " {w:x}").unwrap();
             }
         }
+        Modulus::Unreduced => out.push_str(" unreduced"),
     }
 
     out.push('\n');
