@@ -14,6 +14,8 @@ in the exponent of the generator G of GF(2¹²⁸)*, must hold over the integers
 The lemmas below read constants, bit factors and carries as powers of G,
 and the bound of `Geometry.new` lifts each exponent from modulo 2¹²⁸ − 1
 to the integers. There the columns telescope into one relation between the operands.
+The last section proves `pin` holds its words at zero, as four words below 2³²
+weighted by the tower elements at bits 0, 32, 64 and 96 vanish only together.
 -/
 
 @[expose] public section
@@ -1133,5 +1135,198 @@ theorem sides_nat {g : Geometry} (hd : g.digit ≤ 32) (hlimb : g.limb ≤ 96)
       (le_mask (hdb _ _) hr)
   have hnat := column_nat hcb hcbd hcin hcout hA hB hbound (exp_balance h)
   rwa [pow_add 2 (g.carryBits - 1) g.digit, mul_comm (2 ^ (g.carryBits - 1))] at hnat
+
+/-! ## Pinned words -/
+
+theorem toNat_one32 : toNat (1 : GF32) = 1 := by decide +kernel
+
+theorem mul32_one {a : ℕ} (ha : a < 2 ^ 32) : mul32 a 1 = a := by
+  have h := toNat_mul32 (ofNat a) 1
+  rw [mul_one, toNat_ofNat (K := GF32) a ha, toNat_one32] at h
+  exact h.symm
+
+theorem mul32_zero_left {c : ℕ} (hc : c < 2 ^ 32) : mul32 0 c = 0 := by
+  have h := toNat_mul32 0 (ofNat c)
+  rw [zero_mul, toNat_zero, toNat_ofNat (K := GF32) c hc] at h
+  exact h.symm
+
+theorem mul64_zero_left {c : ℕ} (hc : c < 2 ^ 64) : mul64 0 c = 0 := by
+  have h := toNat_mul64 0 (ofNat c)
+  rw [zero_mul, toNat_zero, toNat_ofNat (K := GF64) c hc] at h
+  exact h.symm
+
+theorem mulStep_high {mul : ℕ → ℕ → ℕ} (h0 : ∀ c, mul c 0 = 0) {w t a c : ℕ} (ha : a < 2 ^ w)
+    (hz : mul 0 c = 0) : mulStep mul w t a (2 ^ w * c) = 2 ^ w * mul a c := by
+  simp [mulStep, Nat.mod_eq_of_lt ha, Nat.div_eq_of_lt ha,
+    Nat.mul_div_cancel_left c (Nat.two_pow_pos w), h0, hz]
+
+/-- A word below 2³² times the tower element at bit 32·k, k below 4, is the word 32·k bits up. -/
+theorem mul128_word {a k : ℕ} (ha : a < 2 ^ 32) (hk : k < 4) :
+    mul128 a (2 ^ (32 * k)) = 2 ^ (32 * k) * a := by
+  have h1 : mul64 a 1 = a := by rw [mul64_low ha (by norm_num), mul32_one ha]
+  have h32 : mul64 a (2 ^ 32) = 2 ^ 32 * a := by
+    have h := mulStep_high (mul := mul32) mul32_zero (w := 32) (t := toNat τ32) (c := 1) ha
+      (mul32_zero_left (by norm_num))
+    rw [mul_one, mul32_one ha] at h
+    exact h
+  obtain rfl | rfl | rfl | rfl : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
+  · rw [mul_zero, pow_zero, one_mul, mul128_low (ha.trans (by norm_num)) (by norm_num), h1]
+  · rw [mul_one, mul128_low (ha.trans (by norm_num)) (by norm_num), h32]
+  · have h := mulStep_high (mul := mul64) mul64_zero (w := 64) (t := toNat τ64) (c := 1)
+      (ha.trans (by norm_num)) (mul64_zero_left (by norm_num))
+    rw [mul_one, h1] at h
+    exact h
+  · have h := mulStep_high (mul := mul64) mul64_zero (w := 64) (t := toNat τ64) (c := 2 ^ 32)
+      (ha.trans (by norm_num)) (mul64_zero_left (by norm_num))
+    rw [h32, ← mul_assoc, ← pow_add] at h
+    exact h
+
+theorem toNat_mul_word {u : GF256} {k : ℕ} (hu : toNat u < 2 ^ 32) (hk : k < 4) :
+    toNat (u * ofNat (2 ^ (32 * k))) = 2 ^ (32 * k) * toNat u := by
+  have hpow : 2 ^ (32 * k) < 2 ^ 128 := Nat.pow_lt_pow_right (by norm_num) (by omega)
+  have hlt : 2 ^ (32 * k) * toNat u < 2 ^ 256 :=
+    calc 2 ^ (32 * k) * toNat u < 2 ^ (32 * k) * 2 ^ 32 :=
+          Nat.mul_lt_mul_of_pos_left hu (Nat.two_pow_pos _)
+      _ = 2 ^ (32 * k + 32) := (pow_add 2 _ _).symm
+      _ ≤ 2 ^ 256 := Nat.pow_le_pow_right (by norm_num) (by omega)
+  have h := ofNat_mul128 (hu.trans (by norm_num)) hpow
+  rw [ofNat_toNat, mul128_word hu hk] at h
+  rw [← h, toNat_ofNat _ (by rw [width_gf256]; exact hlt)]
+
+theorem xor_limb {a w : ℕ} (L : ℕ) (ha : a < 2 ^ 32) :
+    2 ^ w * a ^^^ 2 ^ (w + 32) * L = 2 ^ w * (a + 2 ^ 32 * L) := by
+  have h1 := toNat_two_pow_mul_add_xor (w := w) (hi := a) (hi' := 2 ^ 32 * L)
+    (Nat.two_pow_pos w) (Nat.two_pow_pos w)
+  have h2 := toNat_two_pow_mul_add_xor (w := 32) (hi := 0) (hi' := L) ha (Nat.two_pow_pos 32)
+  simp only [add_zero, mul_zero, zero_add, Nat.zero_xor, Nat.xor_zero] at h1 h2
+  rw [pow_add, mul_assoc, h1, h2, add_comm]
+
+/-- Words below 2³², each times the tower element at bit 32·i from index `k` on,
+sum to the element whose coordinates are their limbs, 32·k bits up. -/
+theorem toNat_packed_words {α : Type} (f : α → GF256) : ∀ (us : List α) (k : ℕ),
+    (∀ u ∈ us, toNat (f u) < 2 ^ 32) → k + us.length ≤ 4 →
+    toNat ((us.zipIdx k).map fun p => f p.1 * ofNat (2 ^ (32 * p.2))).sum =
+      2 ^ (32 * k) * limbsValue (us.map fun u => toNat (f u))
+  | [], _, _, _ => by simp [limbsValue, toNat_zero]
+  | u :: us, k, hu, hk => by
+    have hlen : k + 1 + us.length ≤ 4 := by simp only [List.length_cons] at hk; omega
+    simp only [List.zipIdx_cons, List.map_cons, List.sum_cons, limbsValue]
+    rw [toNat_add, toNat_packed_words f us (k + 1)
+        (fun v hv => hu v (List.mem_cons_of_mem u hv)) hlen,
+      toNat_mul_word (hu u List.mem_cons_self) (by omega),
+      show 32 * (k + 1) = 32 * k + 32 by ring]
+    exact xor_limb _ (hu u List.mem_cons_self)
+
+theorem limbs_zero : ∀ {l : List ℕ}, limbsValue l = 0 → ∀ a ∈ l, a = 0
+  | [], _, _, ha => absurd ha List.not_mem_nil
+  | b :: l, h, a, ha => by
+    simp only [limbsValue] at h
+    obtain ⟨hb, hl⟩ := Nat.add_eq_zero_iff.mp h
+    rcases List.mem_cons.mp ha with rfl | ha
+    · exact hb
+    · exact limbs_zero ((Nat.mul_eq_zero.mp hl).resolve_left (by positivity)) a ha
+
+theorem packed_words_zero {α : Type} (f : α → GF256) {us : List α}
+    (hu : ∀ u ∈ us, toNat (f u) < 2 ^ 32) (hlen : us.length ≤ 4)
+    (h : ((us.zipIdx 0).map fun p => f p.1 * ofNat (2 ^ (32 * p.2))).sum = 0) :
+    ∀ u ∈ us, f u = 0 := by
+  have ht := toNat_packed_words f us 0 hu (by omega)
+  rw [h, toNat_zero, mul_zero, pow_zero, one_mul] at ht
+  intro u hmem
+  apply toNat_injective
+  rw [toNat_zero]
+  exact limbs_zero ht.symm _ (List.mem_map_of_mem hmem)
+
+/-- The form `pin` packs is the sum of each word times the tower element at bit 32·i from `k` on. -/
+theorem packed_eval : ∀ (q : List Lin) (k : ℕ) (acc : Lin), acc.constant < 2 ^ 128 →
+    (∀ w ∈ q, w.constant < 2 ^ 128 ∧ ∀ t ∈ w.terms, t.2 < 2 ^ 128) → k + q.length ≤ 4 →
+    ((q.zipIdx k).foldl (fun acc p => acc.plus (p.1.scaled (2 ^ (32 * p.2)))) acc).constant <
+        2 ^ 128 ∧
+      ((q.zipIdx k).foldl (fun acc p => acc.plus (p.1.scaled (2 ^ (32 * p.2)))) acc).eval read =
+        acc.eval read + ((q.zipIdx k).map fun p => p.1.eval read * ofNat (2 ^ (32 * p.2))).sum
+  | [], _, _, hacc, _, _ => ⟨hacc, by simp⟩
+  | w :: q, k, acc, hacc, hw, hk => by
+    obtain ⟨hwc, hwt⟩ := hw w List.mem_cons_self
+    have hpow : 2 ^ (32 * k) < 2 ^ 128 :=
+      Nat.pow_lt_pow_right (by norm_num) (by simp only [List.length_cons] at hk; omega)
+    have hsc : mul128 w.constant (2 ^ (32 * k)) < 2 ^ 128 := mul128_lt hwc hpow
+    obtain ⟨hc, he⟩ := packed_eval q (k + 1) (acc.plus (w.scaled (2 ^ (32 * k))))
+      (Nat.xor_lt_two_pow hacc hsc) (fun v hv => hw v (List.mem_cons_of_mem w hv))
+      (by simp only [List.length_cons] at hk; omega)
+    simp only [List.zipIdx_cons, List.foldl_cons, List.map_cons, List.sum_cons]
+    refine ⟨hc, ?_⟩
+    rw [he, Lin.eval_plus read (hacc.trans (by norm_num)) (hsc.trans (by norm_num)),
+      Lin.eval_scaled read hwc hwt hpow, add_assoc]
+
+theorem quads_spec {α : Type} : ∀ l : List α,
+    (quads l).flatten = l ∧ ∀ q ∈ quads l, q.length ≤ 4
+  | a :: b :: c :: d :: rest => by
+    obtain ⟨hf, hl⟩ := quads_spec rest
+    refine ⟨by simp [quads, hf], fun q hq => ?_⟩
+    rw [quads, List.mem_cons] at hq
+    rcases hq with rfl | hq
+    · simp
+    · exact hl q hq
+  | [] => ⟨rfl, by simp [quads]⟩
+  | [_] => ⟨rfl, fun q hq => by simp_all [quads]⟩
+  | [_, _] => ⟨rfl, fun q hq => by simp_all [quads]⟩
+  | [_, _, _] => ⟨rfl, fun q hq => by simp_all [quads]⟩
+
+theorem pin_eq (gate : Lin) (words : List Lin) (s : State) :
+    pin gate words s = (quads words).foldl (fun s quad => product Lin.zero
+      [gate, quad.zipIdx.foldl (fun acc p => acc.plus (p.1.scaled (2 ^ (32 * p.2)))) Lin.zero]
+      [] s) s := rfl
+
+/-- Where the roots of `pin` vanish and its gate is nonzero, each word below 2³² is zero. -/
+theorem pin_zero {gate : Lin} {words : List Lin} {s : State}
+    (hv : Vanish read (pin gate words s).roots) (hgate : gate.eval read ≠ 0)
+    (hb : ∀ w ∈ words, w.constant < 2 ^ 128 ∧ ∀ t ∈ w.terms, t.2 < 2 ^ 128)
+    (hw : ∀ w ∈ words, toNat (w.eval read) < 2 ^ 32) : ∀ w ∈ words, w.eval read = 0 := by
+  intro w hmem
+  have hflat : w ∈ (quads words).flatten := by rw [(quads_spec words).1]; exact hmem
+  obtain ⟨q, hq, hwq⟩ := List.mem_flatten.mp hflat
+  have hin : ∀ v ∈ q, v ∈ words := fun v hv => by
+    rw [← (quads_spec words).1]
+    exact List.mem_flatten.mpr ⟨q, hq, hv⟩
+  rw [pin_eq] at hv
+  obtain ⟨s₀, -, hle, -⟩ := foldl_spec (fun s quad => product Lin.zero
+      [gate, quad.zipIdx.foldl (fun acc p => acc.plus (p.1.scaled (2 ^ (32 * p.2)))) Lin.zero]
+      [] s) (fun _ _ _ => True) (fun _ _ => ⟨le_push _ _, trivial⟩) (quads words) s q hq
+  have heq := product_eq read (Vanish.of_le read hle hv)
+  obtain ⟨-, hval⟩ := packed_eval read q 0 Lin.zero (by simp [Lin.zero])
+    (fun v hv => hb v (hin v hv)) (by simpa using (quads_spec words).2 q hq)
+  rw [Lin.eval_zero, Form.eval_product] at heq
+  simp only [List.map_cons, List.map_nil, List.prod_cons, List.prod_nil, mul_one] at heq
+  rw [hval, Lin.eval_zero, zero_add] at heq
+  exact packed_words_zero (Lin.eval read) (fun v hv => hw v (hin v hv))
+    ((quads_spec words).2 q hq) ((mul_eq_zero.mp heq.symm).resolve_left hgate) w hwq
+
+theorem limbsValue_zero : ∀ {l : List ℕ}, (∀ a ∈ l, a = 0) → limbsValue l = 0
+  | [], _ => rfl
+  | a :: l, h => by
+    rw [limbsValue, h a List.mem_cons_self,
+      limbsValue_zero fun b hb => h b (List.mem_cons_of_mem a hb), mul_zero, add_zero]
+
+theorem colsValue_zero {V : ℕ → ℕ → GF256} {r : ℕ} {cols : List ℕ}
+    (h : ∀ c ∈ cols, V c r = 0) : colsValue V r cols = 0 :=
+  limbsValue_zero fun a ha => by
+    obtain ⟨c, hc, rfl⟩ := List.mem_map.mp ha
+    rw [h c hc, toNat_zero]
+
+/-- Cells that hold one at index 0 and zero past it spell the integer one. -/
+theorem colsValue_idle {V : ℕ → ℕ → GF256} {r : ℕ} {cols : List ℕ} (hne : cols ≠ [])
+    (h : ∀ p ∈ cols.zipIdx, V p.1 r = if p.2 = 0 then 1 else 0) : colsValue V r cols = 1 := by
+  obtain ⟨c, rest, rfl⟩ := List.exists_cons_of_ne_nil hne
+  have h1 : V c r = 1 := by simpa using h (c, 0) (by simp [List.zipIdx_cons])
+  have h0 : ∀ c' ∈ rest, V c' r = 0 := fun c' hc' => by
+    obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hc'
+    have hmem : (rest[j], 1 + j) ∈ rest.zipIdx 1 :=
+      List.mem_iff_getElem.mpr ⟨j, by simpa using hj, by simp [List.getElem_zipIdx]⟩
+    have := h (rest[j], 1 + j) (by rw [List.zipIdx_cons]; exact List.mem_cons_of_mem _ hmem)
+    simp only [show 1 + j ≠ 0 by omega, ↓reduceIte] at this
+    exact this
+  have hz := colsValue_zero h0
+  simp only [colsValue, List.map_cons, limbsValue] at hz ⊢
+  rw [h1, ColumnType.toNat_one, hz, mul_zero, add_zero]
 
 end HekateGadgets.Modmul
