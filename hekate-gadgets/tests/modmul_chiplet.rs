@@ -12,10 +12,11 @@ use hekate_gadgets::chiplets::modmul::{
 use hekate_gadgets::{ModmulCall, ModmulChiplet, ModmulParams, ModmulRequest};
 use hekate_math::{Bit, Block256, TowerField};
 use hekate_program::circuit::{Circuit, CircuitProgram};
+use hekate_program::expander::ExpansionEntry;
 use hekate_program::{Air, FixedShape, ProgramInstance, ProgramWitness};
 use hekate_scribble::{MutationKind, ScribbleConfig, assert_all_caught_all_targets};
-use hekate_sdk::preflight::TableId;
-use hekate_testkit::cell::xor_b32;
+use hekate_sdk::preflight::{TableId, preflight};
+use hekate_testkit::cell::{bit_rows, set_bit, xor_b32};
 use hekate_testkit::fault::Fault;
 use hekate_testkit::verdict::{assert_rejected, assert_verifies};
 
@@ -302,6 +303,111 @@ fn assert_scribbled(params: ModmulParams, modulus: &[u32]) {
     for config in [ScribbleConfig::default(), selectors] {
         assert_all_caught_all_targets(&st.program, &instance, &witness, config.cases(64));
     }
+
+    let (unasked, forged, row) = unrequested(params, modulus);
+    let instance = ProgramInstance::new(unasked.host_rows, Vec::new());
+    let report = preflight(&unasked.program, &instance, &forged).unwrap();
+
+    let fault = Fault {
+        constraint_tables: &[TableId::Chiplet(0)],
+        ..Fault::NONE
+    };
+
+    fault.assert_sole(&report);
+
+    assert!(
+        report
+            .constraint_violations
+            .iter()
+            .all(|violation| violation.row_idx == row)
+    );
+}
+
+fn unrequested(params: ModmulParams, modulus: &[u32]) -> (Statement, ProgramWitness<F>, usize) {
+    let random = |count: usize| {
+        let mut pool = calls(&params, modulus, 4);
+        let mut random = pool.split_off(pool.len() - 4);
+
+        random.truncate(count);
+
+        random
+    };
+
+    let rows = |calls| ModmulChiplet::new(params, calls).unwrap().num_rows();
+    let requested = (1..4)
+        .find(|&calls| rows(calls) == rows(calls + 1))
+        .unwrap();
+
+    let st = statement(params, random(requested));
+    let served = ModmulChiplet::new(params, requested + 1).unwrap();
+    let honest = st.chiplet.trace(&st.calls).unwrap();
+
+    let mut chiplet = served.trace(&random(requested + 1)).unwrap();
+    for col in fixed_physical(&st.chiplet) {
+        for row in 0..st.chiplet.num_rows() {
+            set_bit(&mut chiplet, col, row, Bit::ZERO);
+        }
+
+        for row in bit_rows(&honest, col) {
+            set_bit(&mut chiplet, col, row, Bit::ONE);
+        }
+    }
+
+    let forged = witness(host_trace(&st), chiplet);
+
+    (st, forged, served.emit_row(requested))
+}
+
+fn fixed_physical(chiplet: &ModmulChiplet) -> Vec<usize> {
+    let def = chiplet.def().unwrap();
+    let entries = def.virtual_expander().unwrap().expansion_entries();
+    let fixed: Vec<usize> = def.fixed_columns().iter().map(|pin| pin.col_idx).collect();
+
+    virtual_columns(&entries, def.column_layout().len())
+        .iter()
+        .enumerate()
+        .filter(|(_, virts)| virts.iter().all(|virt| fixed.contains(virt)))
+        .map(|(col, _)| col)
+        .collect()
+}
+
+fn virtual_columns(entries: &[ExpansionEntry], columns: usize) -> Vec<Vec<usize>> {
+    let mut virts = vec![Vec::new(); columns];
+    let mut physical = 0;
+    let mut next = 0;
+
+    for entry in entries {
+        let (start, count, width) = match *entry {
+            ExpansionEntry::ExpandBits { count, storage } => {
+                physical += count;
+
+                (physical - count, count, storage.byte_size() * 8)
+            }
+            ExpansionEntry::PassThrough { count, .. } | ExpansionEntry::ControlBits { count } => {
+                physical += count;
+
+                (physical - count, count, 1)
+            }
+            ExpansionEntry::ReusePassThrough {
+                phy_col_start,
+                count,
+                ..
+            } => (phy_col_start, count, 1),
+            ExpansionEntry::ReuseExpandBits {
+                phy_col_start,
+                count,
+                storage,
+            } => (phy_col_start, count, storage.byte_size() * 8),
+        };
+
+        for col in &mut virts[start..start + count] {
+            col.extend(next..next + width);
+
+            next += width;
+        }
+    }
+
+    virts
 }
 
 #[test]
@@ -682,14 +788,14 @@ fn power_of_two_rows_proof_verifies() {
 
 #[test]
 fn layout_widths() {
-    // Physical columns and row bytes, counted on
-    // 2026-12-17, the whole products on 2026-12-23.
+    // Physical columns and row bytes, counted on 2026-12-17,
+    // the whole products on 2026-12-23, the RSA tables on 2026-12-24.
     let expected = [
         ("ModmulPallasP", 768, 10749),
         ("ModmulPallasQ", 768, 10749),
-        ("ModmulRsa2048", 3014, 42059),
-        ("ModmulRsa3072", 3954, 57123),
-        ("ModmulRsa4096", 5785, 82975),
+        ("ModmulRsa2048", 3015, 42060),
+        ("ModmulRsa3072", 3955, 57124),
+        ("ModmulRsa4096", 5786, 82976),
         ("ModmulProduct64", 73, 721),
         ("ModmulProduct768", 1601, 16433),
         ("ModmulProduct7040", 44026, 617473),
@@ -762,4 +868,31 @@ fn product768_scribble() {
 #[test]
 fn product7040_scribble() {
     assert_scribbled(PRODUCT_7040, &[]);
+}
+
+#[test]
+fn unrequested_call_rejected() {
+    let tables = [
+        (PALLAS_P, &PALLAS_P_MODULUS[..]),
+        (RSA_2048, &N[..]),
+        (PRODUCT_768, &[][..]),
+    ];
+
+    for (params, modulus) in tables {
+        let (st, forged, _) = unrequested(params, modulus);
+        let (instance, witness) = honest(&st);
+
+        let fault = Fault {
+            constraint_tables: &[TableId::Chiplet(0)],
+            ..Fault::NONE
+        };
+
+        assert_rejected(
+            &st.program,
+            (&instance, &witness),
+            (&instance, &forged),
+            fault,
+            &Config::dev(),
+        );
+    }
 }
