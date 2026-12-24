@@ -6,7 +6,9 @@ use hekate::math::Block256;
 use hekate_aes::{Aes128Chiplet, Aes256Chiplet};
 use hekate_core::config::Config;
 use hekate_core::errors;
-use hekate_gadgets::chiplets::modmul::{PALLAS_P, PALLAS_Q, RSA_2048, RSA_3072, RSA_4096};
+use hekate_gadgets::chiplets::modmul::{
+    PALLAS_P, PALLAS_Q, PRODUCT_64, PRODUCT_768, PRODUCT_7040, RSA_2048, RSA_3072, RSA_4096,
+};
 use hekate_gadgets::{IntArithmeticChiplet, ModmulChiplet, ModmulParams, RamChiplet, RomChiplet};
 use hekate_keccak::KeccakChiplet;
 use hekate_pqc::mldsa::{MlDsaChiplet, MlDsaParams};
@@ -86,6 +88,9 @@ fn shipped_tables() -> Vec<Snapshot> {
         ("ModmulRsa4096", modmul(RSA_4096)),
         ("ModmulPallasP", modmul(PALLAS_P)),
         ("ModmulPallasQ", modmul(PALLAS_Q)),
+        ("ModmulProduct64", modmul(PRODUCT_64)),
+        ("ModmulProduct768", modmul(PRODUCT_768)),
+        ("ModmulProduct7040", modmul(PRODUCT_7040)),
         ("Rsa2048", rsa(verifier::RSA_2048)),
         ("Rsa3072", rsa(verifier::RSA_3072)),
         ("Rsa4096", rsa(verifier::RSA_4096)),
