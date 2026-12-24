@@ -303,24 +303,6 @@ fn assert_scribbled(params: ModmulParams, modulus: &[u32]) {
     for config in [ScribbleConfig::default(), selectors] {
         assert_all_caught_all_targets(&st.program, &instance, &witness, config.cases(64));
     }
-
-    let (unasked, forged, row) = unrequested(params, modulus);
-    let instance = ProgramInstance::new(unasked.host_rows, Vec::new());
-    let report = preflight(&unasked.program, &instance, &forged).unwrap();
-
-    let fault = Fault {
-        constraint_tables: &[TableId::Chiplet(0)],
-        ..Fault::NONE
-    };
-
-    fault.assert_sole(&report);
-
-    assert!(
-        report
-            .constraint_violations
-            .iter()
-            .all(|violation| violation.row_idx == row)
-    );
 }
 
 fn unrequested(params: ModmulParams, modulus: &[u32]) -> (Statement, ProgramWitness<F>, usize) {
@@ -872,27 +854,47 @@ fn product7040_scribble() {
 
 #[test]
 fn unrequested_call_rejected() {
+    let n_3072 = public_modulus(&RSA_3072, &mut SEED.clone());
+    let n_4096 = public_modulus(&RSA_4096, &mut SEED.clone());
+
     let tables = [
-        (PALLAS_P, &PALLAS_P_MODULUS[..]),
-        (RSA_2048, &N[..]),
-        (PRODUCT_768, &[][..]),
+        (PALLAS_P, PALLAS_P_MODULUS.to_vec(), true),
+        (PALLAS_Q, PALLAS_Q_MODULUS.to_vec(), false),
+        (RSA_2048, N.to_vec(), true),
+        (RSA_3072, n_3072, false),
+        (RSA_4096, n_4096, false),
+        (PRODUCT_64, Vec::new(), false),
+        (PRODUCT_768, Vec::new(), true),
+        (PRODUCT_7040, Vec::new(), false),
     ];
 
-    for (params, modulus) in tables {
-        let (st, forged, _) = unrequested(params, modulus);
+    let fault = Fault {
+        constraint_tables: &[TableId::Chiplet(0)],
+        ..Fault::NONE
+    };
+
+    for (params, modulus, proves) in tables {
+        let (st, forged, row) = unrequested(params, &modulus);
         let (instance, witness) = honest(&st);
+        let report = preflight(&st.program, &instance, &forged).unwrap();
 
-        let fault = Fault {
-            constraint_tables: &[TableId::Chiplet(0)],
-            ..Fault::NONE
-        };
+        fault.assert_sole(&report);
 
-        assert_rejected(
-            &st.program,
-            (&instance, &witness),
-            (&instance, &forged),
-            fault,
-            &Config::dev(),
+        assert!(
+            report
+                .constraint_violations
+                .iter()
+                .all(|violation| violation.row_idx == row)
         );
+
+        if proves {
+            assert_rejected(
+                &st.program,
+                (&instance, &witness),
+                (&instance, &forged),
+                fault,
+                &Config::dev(),
+            );
+        }
     }
 }
