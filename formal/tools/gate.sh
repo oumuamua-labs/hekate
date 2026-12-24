@@ -170,7 +170,7 @@ selected() {
 
 # Runs the jobs named, or all of them, after the scans and the build every job needs.
 gate() {
-  local job first=() last=()
+  local job imports first=() last=()
   for job in "$@"; do
     case $job in
       axioms | fingerprints | kernels | cross | extra) ;;
@@ -185,7 +185,8 @@ gate() {
   if [[ $(pwd -P) != "$(cd "$tools/.." && pwd -P)" ]]; then
     manifests
   fi
-  lake build "${libraries[@]}" CrossData
+  read -r -a imports <<<"$(sed -n 's/^import /+/p' "${cross[0]}" | tr '\n' ' ')"
+  lake build "${libraries[@]}" "${imports[@]}"
   if selected axioms "$@"; then
     first+=(axioms)
   fi
