@@ -202,6 +202,7 @@ pub const PALLAS_Q: ModmulParams = ModmulParams {
 };
 
 /// Whole 64-bit products of 32-bit operands, one per row.
+/// A proof-of-concept preset for an external study.
 pub const PRODUCT_64: ModmulParams = ModmulParams {
     name: "ModmulProduct64",
     bus_id: "modmul_product64",
@@ -214,6 +215,7 @@ pub const PRODUCT_64: ModmulParams = ModmulParams {
 };
 
 /// Whole 768-bit products of 384-bit operands, one per row.
+/// A proof-of-concept preset for an external study.
 pub const PRODUCT_768: ModmulParams = ModmulParams {
     name: "ModmulProduct768",
     bus_id: "modmul_product768",
@@ -226,6 +228,7 @@ pub const PRODUCT_768: ModmulParams = ModmulParams {
 };
 
 /// Whole 7,040-bit products of 3,520-bit operands, one per row.
+/// A proof-of-concept preset for an external study.
 pub const PRODUCT_7040: ModmulParams = ModmulParams {
     name: "ModmulProduct7040",
     bus_id: "modmul_product7040",
