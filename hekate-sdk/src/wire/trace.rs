@@ -5,7 +5,7 @@
 use super::wire_err;
 use alloc::vec::Vec;
 use flatbuffers::{Allocator, FlatBufferBuilder};
-use hekate_core::errors::{Error, Result};
+use hekate_core::errors::Result;
 use hekate_core::trace::{ColumnTrace, ColumnType, Trace, TraceColumn};
 use hekate_math::{Bit, Block8, Block16, Block32, Block64, Block128, Flat};
 
@@ -62,7 +62,9 @@ pub fn deserialize_trace(fb_trace: fb::ColumnTrace<'_>) -> Result<ColumnTrace> {
         .columns()
         .ok_or(wire_err("missing trace columns"))?;
 
-    let num_rows = fb_trace.num_rows() as usize;
+    let num_rows = usize::try_from(fb_trace.num_rows())
+        .map_err(|_| wire_err("trace num_rows exceeds usize"))?;
+
     if num_rows == 0 || !num_rows.is_power_of_two() {
         return Err(wire_err("trace num_rows must be a non-zero power of two"));
     }
@@ -103,10 +105,7 @@ pub fn column_type_from_fb(ct: fb::ColumnType) -> Result<ColumnType> {
         fb::ColumnType::B32 => Ok(ColumnType::B32),
         fb::ColumnType::B64 => Ok(ColumnType::B64),
         fb::ColumnType::B128 => Ok(ColumnType::B128),
-        _ => Err(Error::Protocol {
-            protocol: "wire",
-            message: "unknown ColumnType",
-        }),
+        _ => Err(wire_err("unknown ColumnType")),
     }
 }
 
@@ -163,12 +162,19 @@ fn column_as_bytes(col: &TraceColumn) -> &[u8] {
     }
 }
 
+/// Decodes one column of `num_rows` cells, refusing `data` of another length.
 fn column_from_bytes(col_type: ColumnType, data: &[u8], num_rows: usize) -> Result<TraceColumn> {
-    let elem_size = col_type.byte_size();
-    if data.len() != num_rows * elem_size {
+    let byte_len = num_rows
+        .checked_mul(col_type.byte_size())
+        .ok_or(wire_err("column byte length overflows usize"))?;
+
+    if data.len() != byte_len {
         return Err(wire_err("column byte length mismatch"));
     }
 
+    // Safety:
+    // `data` is `num_rows` cells long by the check above, and each cell
+    // is #[repr(transparent)] over a little-endian integer of its size.
     match col_type {
         ColumnType::Bit => {
             if data.iter().any(|&b| b > 1) {
@@ -232,5 +238,64 @@ fn column_from_bytes(col_type: ColumnType, data: &[u8], num_rows: usize) -> Resu
 
             Ok(TraceColumn::B128(v))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hekate_core::errors::Error;
+
+    fn column_error(col_type: fb::ColumnType, data: &[u8], num_rows: u64) -> Option<Error> {
+        let mut fbb = FlatBufferBuilder::new();
+
+        let data = fbb.create_vector(data);
+        let column = fb::TraceColumn::create(
+            &mut fbb,
+            &fb::TraceColumnArgs {
+                col_type,
+                data: Some(data),
+            },
+        );
+
+        let columns = fbb.create_vector(&[column]);
+        let trace = fb::ColumnTrace::create(
+            &mut fbb,
+            &fb::ColumnTraceArgs {
+                columns: Some(columns),
+                num_rows,
+            },
+        );
+
+        fbb.finish(trace, None);
+
+        let fb_trace = flatbuffers::root::<fb::ColumnTrace>(fbb.finished_data()).unwrap();
+
+        deserialize_trace(fb_trace).err()
+    }
+
+    #[test]
+    fn column_length_overflow_rejected() {
+        // 2^(BITS - 4) rows of 16 bytes make 2^BITS bytes, which wraps to 0
+        assert_eq!(
+            column_error(fb::ColumnType::B128, &[], 1 << (usize::BITS - 4)),
+            Some(Error::Protocol {
+                protocol: "wire",
+                message: "column byte length overflows usize",
+            })
+        );
+    }
+
+    #[test]
+    fn column_length_mismatch_rejected() {
+        let mismatch = Some(Error::Protocol {
+            protocol: "wire",
+            message: "column byte length mismatch",
+        });
+
+        // one B64 row holds 8 bytes; the long column goes first, since
+        // with the check lost the short one would read past its data
+        assert_eq!(column_error(fb::ColumnType::B64, &[0; 16], 1), mismatch);
+        assert_eq!(column_error(fb::ColumnType::B64, &[0; 4], 1), mismatch);
     }
 }
