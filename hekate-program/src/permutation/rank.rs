@@ -8,6 +8,7 @@
 use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use hekate_core::errors;
@@ -15,7 +16,7 @@ use hekate_core::skip::SkipPoint;
 use hekate_core::trace::ColumnType;
 use hekate_math::{Block128, Flat, HardwareField, TowerField};
 
-use crate::permutation::{BusKind, PermutationCheckSpec, Side, Source};
+use crate::permutation::{BusKind, PermutationCheckSpec, PinIndex, Side, Source};
 use crate::{FixedColumn, FixedShape, residue_sums, validate_shape};
 
 /// `v^((2^128 - 1) / p)` for the tower generator
@@ -28,8 +29,7 @@ pub const OMEGA_ORDER: u64 = 67_280_421_310_721;
 
 const OMEGA_ORDER_BITS: usize = (u64::BITS - OMEGA_ORDER.leading_zeros()) as usize;
 
-/// One table's bus endpoints and
-/// the pins their selectors read.
+/// One table's bus endpoints and the pins their selectors read.
 pub struct RankTable<'a, F> {
     pub specs: &'a [(String, PermutationCheckSpec)],
     pub fixed: &'a [FixedColumn<F>],
@@ -239,8 +239,14 @@ struct Ordered<'a> {
     spec: usize,
     bus_id: &'a str,
     side: Side,
-    selector: Selector,
+    selector: usize,
     num_vars: Option<usize>,
+}
+
+struct TableSelectors<'a, F> {
+    fixed: &'a [FixedColumn<F>],
+    pins: Option<PinIndex>,
+    parsed: BTreeMap<Option<usize>, usize>,
 }
 
 struct OmegaPowers<F: HardwareField> {
@@ -291,7 +297,7 @@ impl<F: TowerField + HardwareField> OmegaPowers<F> {
 pub struct RankClock {
     base: u64,
     num_vars: usize,
-    schedule: Schedule,
+    schedule: Arc<Schedule>,
 }
 
 impl RankClock {
@@ -324,7 +330,7 @@ impl RankClock {
 
         let mut acc = Flat::from_raw(F::ZERO);
 
-        match &self.schedule {
+        match &*self.schedule {
             Schedule::Rows(rows) => {
                 let omega = powers.omega();
 
@@ -383,18 +389,31 @@ pub fn rank_clocks<F: TowerField>(
     let mut clocks: Vec<Vec<Option<RankClock>>> =
         tables.iter().map(|t| vec![None; t.specs.len()]).collect();
 
-    for ep in ordered_endpoints(tables)? {
+    let (endpoints, selectors) = ordered_endpoints(tables)?;
+
+    let mut resolved: Vec<Option<(Arc<Schedule>, u64)>> = vec![None; selectors.len()];
+    for ep in endpoints {
         let num_vars = ep.num_vars.ok_or(errors::Error::Protocol {
             protocol: "emit_rank",
             message: "rank clocks need the height of every table",
         })?;
 
-        let schedule = ep.selector.resolve(num_vars)?;
+        let (schedule, emits) = match &resolved[ep.selector] {
+            Some((schedule, emits)) => (Arc::clone(schedule), *emits),
+            None => {
+                let schedule = Arc::new(selectors[ep.selector].resolve(num_vars)?);
+                let emits = schedule.emits();
+
+                resolved[ep.selector] = Some((Arc::clone(&schedule), emits));
+
+                (schedule, emits)
+            }
+        };
 
         let total = totals.entry((ep.bus_id, ep.side)).or_insert(0);
         let base = *total;
 
-        *total = side_total(base, schedule.emits())?;
+        *total = side_total(base, emits)?;
 
         clocks[ep.table][ep.spec] = Some(RankClock {
             base,
@@ -435,7 +454,7 @@ pub fn validate_ordered_emits<F: TowerField>(tables: &[RankTable<'_, F>]) -> err
 
 fn ordered_endpoints<'a, F: TowerField>(
     tables: &[RankTable<'a, F>],
-) -> errors::Result<Vec<Ordered<'a>>> {
+) -> errors::Result<(Vec<Ordered<'a>>, Vec<Selector>)> {
     let ordered = ordered_bus_ids(tables);
 
     if !ordered.is_empty() && F::BITS < 128 {
@@ -447,13 +466,19 @@ fn ordered_endpoints<'a, F: TowerField>(
 
     let mut layouts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     let mut tiled_chiplet_sides: BTreeSet<(&str, Side)> = BTreeSet::new();
-
     let mut out = Vec::new();
+    let mut selectors = Vec::new();
 
     for (table, t) in tables.iter().enumerate() {
         let num_vars = match t.height {
             TableHeight::Main(num_vars) => Some(num_vars),
             TableHeight::Chiplet(num_vars) => num_vars,
+        };
+
+        let mut table_selectors = TableSelectors {
+            fixed: t.fixed,
+            pins: None,
+            parsed: BTreeMap::new(),
         };
 
         for (spec_idx, (bus_id, spec)) in t.specs.iter().enumerate() {
@@ -479,7 +504,7 @@ fn ordered_endpoints<'a, F: TowerField>(
                 Entry::Occupied(_) => {}
             }
 
-            let selector = endpoint_selector(spec, t.fixed)?;
+            let selector = endpoint_selector(spec, &mut table_selectors, &mut selectors)?;
 
             if tiled_chiplet_sides.contains(&(bus_id, side)) {
                 return Err(errors::Error::Protocol {
@@ -489,7 +514,7 @@ fn ordered_endpoints<'a, F: TowerField>(
                 });
             }
 
-            if matches!(selector, Selector::Tiled { .. })
+            if matches!(selectors[selector], Selector::Tiled { .. })
                 && matches!(t.height, TableHeight::Chiplet(_))
             {
                 tiled_chiplet_sides.insert((bus_id, side));
@@ -506,7 +531,7 @@ fn ordered_endpoints<'a, F: TowerField>(
         }
     }
 
-    Ok(out)
+    Ok((out, selectors))
 }
 
 fn ordered_bus_ids<'a, F>(tables: &[RankTable<'a, F>]) -> BTreeSet<&'a str> {
@@ -563,8 +588,9 @@ fn slot_width(source: &Source) -> usize {
 
 fn endpoint_selector<F: TowerField>(
     spec: &PermutationCheckSpec,
-    fixed: &[FixedColumn<F>],
-) -> errors::Result<Selector> {
+    table: &mut TableSelectors<'_, F>,
+    selectors: &mut Vec<Selector>,
+) -> errors::Result<usize> {
     if spec.kind != BusKind::Permutation {
         return Err(errors::Error::Protocol {
             protocol: "logup_bus",
@@ -581,31 +607,49 @@ fn endpoint_selector<F: TowerField>(
         });
     }
 
+    if let Some(&parsed) = table.parsed.get(&spec.selector) {
+        return Ok(parsed);
+    }
+
     let shape = match spec.selector {
         None => None,
         Some(col) => {
-            let pin = fixed
-                .iter()
-                .find(|fc| fc.col_idx == col)
+            let fixed = table.fixed;
+
+            let pin = table
+                .pins
+                .get_or_insert_with(|| PinIndex::new(fixed.iter().map(|fc| fc.col_idx)))
+                .first_on(col)
                 .ok_or(errors::Error::Protocol {
                     protocol: "logup_bus",
                     message: "ordered bus selector is a witness column; \
                               the verifier counts ranks over the pinned shape",
                 })?;
 
-            Some(&pin.shape)
+            Some(&fixed[pin].shape)
         }
     };
 
-    Selector::parse(shape)
+    selectors.push(Selector::parse(shape)?);
+    table.parsed.insert(spec.selector, selectors.len() - 1);
+
+    Ok(selectors.len() - 1)
 }
 
 fn emit_totals<'a, F: TowerField>(
     tables: &[RankTable<'a, F>],
 ) -> errors::Result<BTreeMap<(&'a str, Side), Option<u64>>> {
+    let (endpoints, selectors) = ordered_endpoints(tables)?;
+
+    let mut counted: Vec<Option<Option<u64>>> = vec![None; selectors.len()];
     let mut totals: BTreeMap<(&str, Side), Option<u64>> = BTreeMap::new();
-    for ep in ordered_endpoints(tables)? {
-        let emits = ep.selector.emits(ep.num_vars)?;
+
+    for ep in endpoints {
+        let emits = match counted[ep.selector] {
+            Some(emits) => emits,
+            None => *counted[ep.selector].insert(selectors[ep.selector].emits(ep.num_vars)?),
+        };
+
         let total = totals.entry((ep.bus_id, ep.side)).or_insert(Some(0));
 
         *total = match (*total, emits) {
@@ -710,7 +754,7 @@ mod tests {
         let clock = RankClock {
             base,
             num_vars,
-            schedule: Selector::parse(shape).unwrap().resolve(num_vars).unwrap(),
+            schedule: Arc::new(Selector::parse(shape).unwrap().resolve(num_vars).unwrap()),
         };
 
         let expected = brute_column(shape, num_vars, base);
@@ -1229,5 +1273,137 @@ mod tests {
         };
 
         assert!(rank_clocks(&[narrow]).is_err());
+    }
+
+    #[test]
+    fn shared_pin_clocks_match_brute_force() {
+        let pins = vec![
+            FixedColumn {
+                col_idx: 5,
+                shape: FixedShape::Sparse(vec![(3, F::ONE), (11, F::ZERO)]),
+            },
+            FixedColumn {
+                col_idx: 1,
+                shape: FixedShape::Segments(vec![
+                    CadenceSegment {
+                        stride: 4,
+                        count: 2,
+                        origin: 0,
+                        values: vec![F::ONE, F::ZERO, F::ONE, F::ONE],
+                    },
+                    CadenceSegment {
+                        stride: 2,
+                        count: 3,
+                        origin: 9,
+                        values: vec![F::ZERO, F::ONE],
+                    },
+                ]),
+            },
+        ];
+
+        // Three endpoints share pin 1, one has no selector, one reads pin 5
+        let specs: Vec<(String, PermutationCheckSpec)> = [Some(1), None, Some(1), Some(5), Some(1)]
+            .into_iter()
+            .map(|selector| endpoint(ordered(Side::Response), selector))
+            .collect();
+
+        let clocks = rank_clocks(&[main_table(&specs, &pins)]).unwrap();
+
+        let one = Flat::from_raw(F::ONE);
+        let zero = Flat::from_raw(F::ZERO);
+
+        let mut base = 0u64;
+        for (spec_idx, (_, spec)) in specs.iter().enumerate() {
+            let shape = spec
+                .selector
+                .map(|col| &pins.iter().find(|pin| pin.col_idx == col).unwrap().shape);
+
+            let expected = brute_column(shape, 4, base);
+
+            let mut column = vec![zero; 16];
+            RankClock::for_spec(&clocks[0], spec_idx)
+                .unwrap()
+                .accumulate(&mut column, one)
+                .unwrap();
+
+            assert_eq!(column, expected);
+
+            base += expected.iter().filter(|&&label| label != zero).count() as u64;
+        }
+
+        // Three endpoints of the segments' 6 + 3 ones,
+        // one of all 16 rows, one of the single sparse one.
+        assert_eq!(base, 3 * (6 + 3) + 16 + 1);
+    }
+
+    #[test]
+    fn shared_pin_emits_count_per_endpoint() {
+        let requests: Vec<(String, PermutationCheckSpec)> = (0..3)
+            .map(|_| endpoint(ordered(Side::Request), Some(1)))
+            .collect();
+
+        let responses: Vec<(String, PermutationCheckSpec)> = (0..2)
+            .map(|_| endpoint(ordered(Side::Response), Some(1)))
+            .collect();
+
+        let two_emits = calls(1);
+        let three_emits = vec![FixedColumn {
+            col_idx: 1,
+            shape: FixedShape::Cadence {
+                stride: 4,
+                count: 1,
+                origin: 0,
+                values: vec![F::ONE, F::ONE, F::ZERO, F::ONE],
+            },
+        }];
+
+        validate_ordered_emits(&[
+            unsized_table(&requests, &two_emits),
+            unsized_table(&responses, &three_emits),
+        ])
+        .unwrap();
+
+        assert!(
+            validate_ordered_emits(&[
+                unsized_table(&requests, &two_emits),
+                unsized_table(&responses, &two_emits),
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn shared_pin_holds_one_schedule() {
+        let host_pins = calls(2);
+
+        let mut chiplet_pins = calls(3);
+        chiplet_pins.push(FixedColumn {
+            col_idx: 5,
+            shape: FixedShape::Sparse(vec![(3, F::ONE)]),
+        });
+
+        let endpoints = |selectors: &[Option<usize>]| -> Vec<(String, PermutationCheckSpec)> {
+            selectors
+                .iter()
+                .map(|&selector| endpoint(ordered(Side::Response), selector))
+                .collect()
+        };
+
+        let host = endpoints(&[Some(1), Some(1)]);
+        let chiplet = endpoints(&[Some(1), Some(5), Some(1)]);
+
+        let clocks = rank_clocks(&[
+            main_table(&host, &host_pins),
+            table(&chiplet, &chiplet_pins),
+        ])
+        .unwrap();
+
+        let schedule = |table: usize, spec: usize| &clocks[table][spec].as_ref().unwrap().schedule;
+
+        assert!(Arc::ptr_eq(schedule(0, 0), schedule(0, 1)));
+        assert!(Arc::ptr_eq(schedule(1, 0), schedule(1, 2)));
+
+        assert!(!Arc::ptr_eq(schedule(1, 0), schedule(1, 1)));
+        assert!(!Arc::ptr_eq(schedule(0, 0), schedule(1, 0)));
     }
 }
