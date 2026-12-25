@@ -6,15 +6,17 @@ use hekate_core::config::Config;
 use hekate_core::errors::Error;
 use hekate_core::trace::{ColumnTrace, ColumnType, TraceBuilder};
 use hekate_gadgets::chiplets::modmul::{
-    Modulus, PALLAS_P, PALLAS_P_MODULUS, PALLAS_Q, PALLAS_Q_MODULUS, RSA_2048, RSA_3072, RSA_4096,
+    Modulus, PALLAS_P, PALLAS_P_MODULUS, PALLAS_Q, PALLAS_Q_MODULUS, PRODUCT_64, PRODUCT_768,
+    PRODUCT_7040, RSA_2048, RSA_3072, RSA_4096,
 };
 use hekate_gadgets::{ModmulCall, ModmulChiplet, ModmulParams, ModmulRequest};
 use hekate_math::{Bit, Block256, TowerField};
 use hekate_program::circuit::{Circuit, CircuitProgram};
+use hekate_program::expander::ExpansionEntry;
 use hekate_program::{Air, FixedShape, ProgramInstance, ProgramWitness};
 use hekate_scribble::{MutationKind, ScribbleConfig, assert_all_caught_all_targets};
-use hekate_sdk::preflight::TableId;
-use hekate_testkit::cell::xor_b32;
+use hekate_sdk::preflight::{TableId, preflight};
+use hekate_testkit::cell::{bit_rows, set_bit, xor_b32};
 use hekate_testkit::fault::Fault;
 use hekate_testkit::verdict::{assert_rejected, assert_verifies};
 
@@ -200,8 +202,18 @@ fn edges(modulus: &[u32]) -> [Vec<u32>; 4] {
     [vec![0; words], one, below, vec![u32::MAX; words]]
 }
 
+fn product_edges(words: usize) -> [Vec<u32>; 3] {
+    let mut one = vec![0; words];
+    one[0] = 1;
+
+    [vec![0; words], one, vec![u32::MAX; words]]
+}
+
 fn calls(params: &ModmulParams, modulus: &[u32], random: usize) -> Vec<ModmulCall> {
-    let edges = edges(modulus);
+    let edges = match params.modulus {
+        Modulus::Unreduced => product_edges(params.words).to_vec(),
+        Modulus::Fixed(_) | Modulus::Public => edges(modulus).to_vec(),
+    };
 
     let mut state = SEED;
     let mut pairs: Vec<(Vec<u32>, Vec<u32>)> = edges
@@ -243,6 +255,38 @@ fn pow(params: &ModmulParams, modulus: &[u32], base: &[u32], exponent: &[u32]) -
     acc
 }
 
+fn reference_product(x: &[u32], y: &[u32]) -> Vec<u32> {
+    let halves = |words: &[u32]| -> Vec<u64> {
+        words
+            .iter()
+            .flat_map(|&word| [u64::from(word & 0xffff), u64::from(word >> 16)])
+            .collect()
+    };
+
+    let (a, b) = (halves(x), halves(y));
+
+    let mut acc = vec![0u64; a.len() + b.len()];
+    for (i, &ai) in a.iter().enumerate() {
+        for (j, &bj) in b.iter().enumerate() {
+            acc[i + j] += ai * bj;
+        }
+    }
+
+    let mut carry = 0;
+    for half in acc.iter_mut() {
+        let value = *half + carry;
+
+        *half = value & 0xffff;
+        carry = value >> 16;
+    }
+
+    acc.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[low, high]| (low | high << 16) as u32)
+        .collect()
+}
+
 fn assert_proves(params: ModmulParams, modulus: &[u32], random: usize) {
     let st = statement(params, calls(&params, modulus, random));
     let (instance, witness) = honest(&st);
@@ -259,6 +303,93 @@ fn assert_scribbled(params: ModmulParams, modulus: &[u32]) {
     for config in [ScribbleConfig::default(), selectors] {
         assert_all_caught_all_targets(&st.program, &instance, &witness, config.cases(64));
     }
+}
+
+fn unrequested(params: ModmulParams, modulus: &[u32]) -> (Statement, ProgramWitness<F>, usize) {
+    let random = |count: usize| {
+        let mut pool = calls(&params, modulus, 4);
+        let mut random = pool.split_off(pool.len() - 4);
+
+        random.truncate(count);
+
+        random
+    };
+
+    let rows = |calls| ModmulChiplet::new(params, calls).unwrap().num_rows();
+    let requested = (1..4)
+        .find(|&calls| rows(calls) == rows(calls + 1))
+        .unwrap();
+
+    let st = statement(params, random(requested));
+    let served = ModmulChiplet::new(params, requested + 1).unwrap();
+    let honest = st.chiplet.trace(&st.calls).unwrap();
+
+    let mut chiplet = served.trace(&random(requested + 1)).unwrap();
+    for col in fixed_physical(&st.chiplet) {
+        for row in 0..st.chiplet.num_rows() {
+            set_bit(&mut chiplet, col, row, Bit::ZERO);
+        }
+
+        for row in bit_rows(&honest, col) {
+            set_bit(&mut chiplet, col, row, Bit::ONE);
+        }
+    }
+
+    let forged = witness(host_trace(&st), chiplet);
+
+    (st, forged, served.emit_row(requested))
+}
+
+fn fixed_physical(chiplet: &ModmulChiplet) -> Vec<usize> {
+    let def = chiplet.def().unwrap();
+    let entries = def.virtual_expander().unwrap().expansion_entries();
+    let fixed: Vec<usize> = def.fixed_columns().iter().map(|pin| pin.col_idx).collect();
+
+    virtual_columns(&entries, def.column_layout().len())
+        .iter()
+        .enumerate()
+        .filter(|(_, virts)| virts.iter().all(|virt| fixed.contains(virt)))
+        .map(|(col, _)| col)
+        .collect()
+}
+
+fn virtual_columns(entries: &[ExpansionEntry], columns: usize) -> Vec<Vec<usize>> {
+    let mut virts = vec![Vec::new(); columns];
+    let mut physical = 0;
+    let mut next = 0;
+
+    for entry in entries {
+        let (start, count, width) = match *entry {
+            ExpansionEntry::ExpandBits { count, storage } => {
+                physical += count;
+
+                (physical - count, count, storage.byte_size() * 8)
+            }
+            ExpansionEntry::PassThrough { count, .. } | ExpansionEntry::ControlBits { count } => {
+                physical += count;
+
+                (physical - count, count, 1)
+            }
+            ExpansionEntry::ReusePassThrough {
+                phy_col_start,
+                count,
+                ..
+            } => (phy_col_start, count, 1),
+            ExpansionEntry::ReuseExpandBits {
+                phy_col_start,
+                count,
+                storage,
+            } => (phy_col_start, count, storage.byte_size() * 8),
+        };
+
+        for col in &mut virts[start..start + count] {
+            col.extend(next..next + width);
+
+            next += width;
+        }
+    }
+
+    virts
 }
 
 #[test]
@@ -346,7 +477,18 @@ fn table_heights() {
 
 #[test]
 fn degree_within_budget() {
-    for params in [PALLAS_P, PALLAS_Q, RSA_2048, RSA_3072, RSA_4096] {
+    let presets = [
+        PALLAS_P,
+        PALLAS_Q,
+        RSA_2048,
+        RSA_3072,
+        RSA_4096,
+        PRODUCT_64,
+        PRODUCT_768,
+        PRODUCT_7040,
+    ];
+
+    for params in presets {
         let chiplet = ModmulChiplet::new(params, 1).unwrap();
         let degree = chiplet.plan().degree();
 
@@ -384,42 +526,55 @@ fn rsa4096_proof_verifies() {
 
 #[test]
 fn flipped_result_rejected() {
-    for (params, modulus) in [(PALLAS_P, &PALLAS_P_MODULUS[..]), (RSA_2048, &N[..])] {
+    let tables = [
+        (PALLAS_P, &PALLAS_P_MODULUS[..]),
+        (RSA_2048, &N[..]),
+        (PRODUCT_768, &[][..]),
+    ];
+
+    for (params, modulus) in tables {
         let st = statement(params, calls(&params, modulus, 1));
+        for word in [0, st.request.result.len() - 1] {
+            let mut host = host_trace(&st);
+            let mut chiplet = st.chiplet.trace(&st.calls).unwrap();
 
-        let mut host = host_trace(&st);
-        let mut chiplet = st.chiplet.trace(&st.calls).unwrap();
+            xor_b32(&mut host, st.request.result.at(word).index(), 0, 1);
+            xor_b32(
+                &mut chiplet,
+                st.chiplet.result_column(word),
+                st.chiplet.emit_row(0),
+                1,
+            );
 
-        xor_b32(&mut host, st.request.result.at(0).index(), 0, 1);
-        xor_b32(
-            &mut chiplet,
-            st.chiplet.result_column(0),
-            st.chiplet.emit_row(0),
-            1,
-        );
+            let (honest_instance, honest_witness) = honest(&st);
+            let instance = ProgramInstance::new(st.host_rows, Vec::new());
+            let forged = witness(host, chiplet);
 
-        let (honest_instance, honest_witness) = honest(&st);
-        let instance = ProgramInstance::new(st.host_rows, Vec::new());
-        let forged = witness(host, chiplet);
+            let fault = Fault {
+                constraint_tables: &[TableId::Chiplet(0)],
+                ..Fault::NONE
+            };
 
-        let fault = Fault {
-            constraint_tables: &[TableId::Chiplet(0)],
-            ..Fault::NONE
-        };
-
-        assert_rejected(
-            &st.program,
-            (&honest_instance, &honest_witness),
-            (&instance, &forged),
-            fault,
-            &Config::dev(),
-        );
+            assert_rejected(
+                &st.program,
+                (&honest_instance, &honest_witness),
+                (&instance, &forged),
+                fault,
+                &Config::dev(),
+            );
+        }
     }
 }
 
 #[test]
 fn forged_host_result_rejected() {
-    for (params, modulus) in [(PALLAS_P, &PALLAS_P_MODULUS[..]), (RSA_2048, &N[..])] {
+    let tables = [
+        (PALLAS_P, &PALLAS_P_MODULUS[..]),
+        (RSA_2048, &N[..]),
+        (PRODUCT_768, &[][..]),
+    ];
+
+    for (params, modulus) in tables {
         let st = statement(params, calls(&params, modulus, 1));
 
         let mut host = host_trace(&st);
@@ -454,7 +609,7 @@ fn invalid_parameters_rejected() {
         })
     };
 
-    let cases: [(ModmulParams, &str); 11] = [
+    let cases: [(ModmulParams, &str); 12] = [
         (
             ModmulParams {
                 words: 0,
@@ -496,6 +651,13 @@ fn invalid_parameters_rejected() {
                 ..PALLAS_P
             },
             "fixed modulus takes one call per row, a public one a limb per row",
+        ),
+        (
+            ModmulParams {
+                limbs_per_row: 2,
+                ..PRODUCT_768
+            },
+            "unreduced product takes one call per row",
         ),
         (
             ModmulParams {
@@ -559,6 +721,13 @@ fn invalid_parameters_rejected() {
         ModmulCall::new(&PALLAS_P, &short, &short, &PALLAS_P_MODULUS).err(),
         invalid("operands and modulus take the table's width")
     );
+
+    let word = [1];
+
+    assert_eq!(
+        ModmulCall::new(&PRODUCT_64, &word, &word, &word).err(),
+        invalid("unreduced product takes no modulus")
+    );
 }
 
 #[test]
@@ -601,16 +770,31 @@ fn power_of_two_rows_proof_verifies() {
 
 #[test]
 fn layout_widths() {
-    // Physical columns and row bytes, counted on 2026-12-17
+    // Physical columns and row bytes, counted on 2026-12-17,
+    // the whole products on 2026-12-23, the RSA tables on 2026-12-24.
     let expected = [
         ("ModmulPallasP", 768, 10749),
         ("ModmulPallasQ", 768, 10749),
-        ("ModmulRsa2048", 3014, 42059),
-        ("ModmulRsa3072", 3954, 57123),
-        ("ModmulRsa4096", 5785, 82975),
+        ("ModmulRsa2048", 3015, 42060),
+        ("ModmulRsa3072", 3955, 57124),
+        ("ModmulRsa4096", 5786, 82976),
+        ("ModmulProduct64", 73, 721),
+        ("ModmulProduct768", 1601, 16433),
+        ("ModmulProduct7040", 44026, 617473),
     ];
 
-    let widths: Vec<(&str, usize, usize)> = [PALLAS_P, PALLAS_Q, RSA_2048, RSA_3072, RSA_4096]
+    let presets = [
+        PALLAS_P,
+        PALLAS_Q,
+        RSA_2048,
+        RSA_3072,
+        RSA_4096,
+        PRODUCT_64,
+        PRODUCT_768,
+        PRODUCT_7040,
+    ];
+
+    let widths: Vec<(&str, usize, usize)> = presets
         .into_iter()
         .map(|params| {
             let chiplet = ModmulChiplet::new(params, 1).unwrap();
@@ -625,4 +809,92 @@ fn layout_widths() {
         .collect();
 
     assert_eq!(widths, expected);
+}
+
+#[test]
+fn whole_products_match_reference() {
+    let mut state = SEED;
+    for params in [PRODUCT_64, PRODUCT_768, PRODUCT_7040] {
+        let mut operands = product_edges(params.words).to_vec();
+        operands.extend((0..2).map(|_| random_words(&mut state, params.words)));
+
+        for x in &operands {
+            for y in &operands {
+                let call = ModmulCall::new(&params, x, y, &[]).unwrap();
+                assert_eq!(call.result(), reference_product(x, y));
+            }
+        }
+    }
+}
+
+#[test]
+fn product64_proof_verifies() {
+    assert_proves(PRODUCT_64, &[], 48);
+}
+
+#[test]
+fn product768_proof_verifies() {
+    assert_proves(PRODUCT_768, &[], 6);
+}
+
+#[test]
+fn product64_scribble() {
+    assert_scribbled(PRODUCT_64, &[]);
+}
+
+#[test]
+fn product768_scribble() {
+    assert_scribbled(PRODUCT_768, &[]);
+}
+
+#[test]
+fn product7040_scribble() {
+    assert_scribbled(PRODUCT_7040, &[]);
+}
+
+#[test]
+fn unrequested_call_rejected() {
+    let n_3072 = public_modulus(&RSA_3072, &mut SEED.clone());
+    let n_4096 = public_modulus(&RSA_4096, &mut SEED.clone());
+
+    let tables = [
+        (PALLAS_P, PALLAS_P_MODULUS.to_vec(), true),
+        (PALLAS_Q, PALLAS_Q_MODULUS.to_vec(), false),
+        (RSA_2048, N.to_vec(), true),
+        (RSA_3072, n_3072, false),
+        (RSA_4096, n_4096, false),
+        (PRODUCT_64, Vec::new(), false),
+        (PRODUCT_768, Vec::new(), true),
+        (PRODUCT_7040, Vec::new(), false),
+    ];
+
+    let fault = Fault {
+        constraint_tables: &[TableId::Chiplet(0)],
+        ..Fault::NONE
+    };
+
+    for (params, modulus, proves) in tables {
+        let (st, forged, row) = unrequested(params, &modulus);
+        let (instance, witness) = honest(&st);
+        let report = preflight(&st.program, &instance, &forged).unwrap();
+
+        fault.assert_sole(&report);
+
+        assert!(
+            report
+                .constraint_violations
+                .iter()
+                .all(|violation| violation.row_idx == row)
+        );
+
+        if proves {
+            assert_rejected(
+                &st.program,
+                (&instance, &witness),
+                (&instance, &forged),
+                fault,
+                &Config::dev(),
+            );
+        }
+    }
 }

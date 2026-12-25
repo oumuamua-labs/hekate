@@ -9,7 +9,7 @@ use hekate_core::trace::{ColumnType, TraceBuilder};
 use hekate_math::{Block32, Block256};
 use hekate_program::circuit::{Circuit, Col, ColRange};
 
-use super::{ModmulCall, ModmulParams, Modulus, service};
+use super::{ModmulCall, ModmulParams, Modulus, public_words, result_words, service};
 
 type F = Block256;
 
@@ -22,7 +22,7 @@ pub struct ModmulRequest {
     /// Right operand, 32-bit words.
     pub y: ColRange,
 
-    /// `x · y mod M`, 32-bit words.
+    /// `x · y mod M`, or the whole `x · y` in unreduced tables, 32-bit words.
     pub result: ColRange,
 
     /// Modulus words, declared for public moduli only.
@@ -38,12 +38,7 @@ pub struct ModmulRequest {
 impl ModmulRequest {
     /// Counts the request's columns under `params`.
     pub fn columns(params: &ModmulParams) -> usize {
-        let groups = match params.modulus {
-            Modulus::Fixed(_) => 3,
-            Modulus::Public => 4,
-        };
-
-        groups * params.words
+        2 * params.words + result_words(params) + public_words(params)
     }
 
     /// Lists the request's physical column types.
@@ -56,10 +51,10 @@ impl ModmulRequest {
     pub fn declare(cx: &mut Circuit<F>, params: &ModmulParams, phys_base: usize) -> Self {
         let x = cx.columns(params.words, ColumnType::B32);
         let y = cx.columns(params.words, ColumnType::B32);
-        let result = cx.columns(params.words, ColumnType::B32);
+        let result = cx.columns(result_words(params), ColumnType::B32);
 
         let modulus = match params.modulus {
-            Modulus::Fixed(_) => None,
+            Modulus::Fixed(_) | Modulus::Unreduced => None,
             Modulus::Public => Some(cx.columns(params.words, ColumnType::B32)),
         };
 
@@ -118,11 +113,13 @@ impl ModmulRequest {
             self.modulus.map(|_| call.modulus()),
         ];
 
-        for (g, words) in groups.into_iter().flatten().enumerate() {
-            let base = self.phys_base + g * self.params.words;
+        let mut base = self.phys_base;
+        for words in groups.into_iter().flatten() {
             for (j, &word) in words.iter().enumerate() {
                 tb.set_b32(base + j, row, Block32::from(word))?;
             }
+
+            base += words.len();
         }
 
         Ok(())

@@ -8,7 +8,9 @@ use hekate_core::errors;
 use hekate_core::ligero::LinearChallenges;
 use hekate_crypto::DefaultHasher;
 use hekate_crypto::transcript::Transcript;
-use hekate_gadgets::chiplets::modmul::{PALLAS_P, PALLAS_Q, RSA_2048, RSA_3072, RSA_4096};
+use hekate_gadgets::chiplets::modmul::{
+    PALLAS_P, PALLAS_Q, PRODUCT_64, PRODUCT_768, PRODUCT_7040, RSA_2048, RSA_3072, RSA_4096,
+};
 use hekate_gadgets::{IntArithmeticChiplet, ModmulChiplet, ModmulParams, RamChiplet, RomChiplet};
 use hekate_keccak::KeccakChiplet;
 use hekate_math::{Block256, Flat, HardwareField, TowerField};
@@ -81,6 +83,9 @@ fn shipped_tables() -> Vec<Snapshot> {
         ("ModmulRsa4096", modmul(RSA_4096)),
         ("ModmulPallasP", modmul(PALLAS_P)),
         ("ModmulPallasQ", modmul(PALLAS_Q)),
+        ("ModmulProduct64", modmul(PRODUCT_64)),
+        ("ModmulProduct768", modmul(PRODUCT_768)),
+        ("ModmulProduct7040", modmul(PRODUCT_7040)),
         ("ML-DSA-44", dsa(MlDsaParams::ML_DSA_44)),
         ("ML-DSA-65", dsa(MlDsaParams::ML_DSA_65)),
         ("ML-DSA-87", dsa(MlDsaParams::ML_DSA_87)),

@@ -371,7 +371,6 @@ impl Builder<'_, '_, '_> {
             .collect();
 
         let mut chain = Vec::with_capacity(self.geometry.digit);
-
         let mut prev = self.chain_cell(Vec::new(), items);
 
         chain.push(prev);
@@ -388,6 +387,7 @@ impl Builder<'_, '_, '_> {
             );
 
             chain.push(cell);
+
             prev = cell;
         }
 
@@ -451,6 +451,30 @@ impl Builder<'_, '_, '_> {
                 phase: Phase::Row,
                 assign: Assign::None,
             });
+        }
+    }
+
+    fn pin(&mut self, gate: &Lin, words: impl IntoIterator<Item = Lin>) {
+        let mut words = words.into_iter().peekable();
+
+        // A word lies in GF(2^32), and the tower elements at bits 0, 32, 64 and 96 are a basis
+        // of GF(2^128) over it: four words share one constraint and vanish only together.
+        while words.peek().is_some() {
+            let packed = words
+                .by_ref()
+                .take(4)
+                .enumerate()
+                .fold(Lin::zero(), |acc, (i, word)| {
+                    acc.plus(&word.scaled(Block128::from(1u128 << (32 * i))))
+                });
+
+            self.product(
+                &Lin::zero(),
+                &[gate.clone(), packed],
+                &[],
+                Phase::Row,
+                Assign::None,
+            );
         }
     }
 
@@ -723,18 +747,20 @@ fn single(b: &mut Builder<'_, '_, '_>, c: &SingleCols) {
             }
         }
 
-        for (i, steps) in k.fixed_steps.iter().enumerate() {
-            let Some(j) = col.checked_sub(g.limb_digits * i) else {
-                break;
-            };
+        if let Some(reduction) = &c.reduction {
+            for (i, steps) in k.fixed_steps.iter().enumerate() {
+                let Some(j) = col.checked_sub(g.limb_digits * i) else {
+                    break;
+                };
 
-            if j < g.q_digits && !steps.is_empty() {
-                items.extend((0..g.q_digit_bits(j)).map(|s| {
-                    Item::Factor(Factor {
-                        bit: here(c.q.bit(g.digit * j + s)),
-                        step: Step::Const(steps[s]),
-                    })
-                }));
+                if j < g.q_digits && !steps.is_empty() {
+                    items.extend((0..g.q_digit_bits(j)).map(|s| {
+                        Item::Factor(Factor {
+                            bit: here(reduction.q.bit(g.digit * j + s)),
+                            step: Step::Const(steps[s]),
+                        })
+                    }));
+                }
             }
         }
 
@@ -753,36 +779,21 @@ fn single(b: &mut Builder<'_, '_, '_>, c: &SingleCols) {
         b.chain(head, items, Out::Check(out));
     }
 
-    let width = g.width();
+    match &c.reduction {
+        Some(reduction) => {
+            bound(b, &c.r, &reduction.borrow);
 
-    for t in 0..width {
-        let a = (g.r_max[t / 32] >> (t % 32)) & 1;
-
-        let carry_in = match t {
-            0 => Lin::zero(),
-            _ => Lin::cell(here(c.borrow.bit(t - 1))),
-        };
-
-        let carry_out = match t + 1 < width {
-            true => Lin::cell(here(c.borrow.bit(t))),
-            false => Lin::zero(),
-        };
-
-        let minuend = Lin::constant(Block128::from(u128::from(a ^ 1))).plus(&carry_in);
-        let subtrahend = Lin::cell(here(c.r.bit(t))).plus(&carry_in);
-
-        b.product(
-            &carry_out.plus(&carry_in),
-            &[minuend, subtrahend],
-            &[],
-            Phase::Row,
-            Assign::None,
-        );
+            b.spare(&reduction.q, g.q_bits);
+            b.spare(&c.carry, (g.columns - 1) * g.carry_bits);
+            b.spare(&reduction.borrow, g.width() - 1);
+        }
+        None => b.spare(&c.carry, (g.columns - 1) * g.carry_bits),
     }
 
-    b.spare(&c.q, g.q_bits);
-    b.spare(&c.carry, (g.columns - 1) * g.carry_bits);
-    b.spare(&c.borrow, width - 1);
+    let idle = Lin::constant(Block128::ONE).plus(&Lin::cell(here(c.emit.col)));
+    let words = c.x.whole.iter().chain(c.y.whole.iter());
+
+    b.pin(&idle, words.map(|col| Lin::cell(here(col))));
 }
 
 fn systolic(b: &mut Builder<'_, '_, '_>, c: &SystolicCols) {
@@ -932,6 +943,20 @@ fn systolic(b: &mut Builder<'_, '_, '_>, c: &SystolicCols) {
     b.spare(&c.q, g.q_bits);
     b.spare(&c.carry, 2 * m * g.carry_bits);
 
+    let idle = Lin::cell(here(c.idle.col));
+    let modulus = c.m.words().enumerate().map(|(i, col)| match i {
+        0 => Lin::cell(here(col)).plus(&Lin::constant(Block128::ONE)),
+        _ => Lin::cell(here(col)),
+    });
+
+    let zeros =
+        c.x.words()
+            .chain(c.y.whole.iter())
+            .chain(c.r.words())
+            .chain(c.q.whole.iter());
+
+    b.pin(&idle, modulus.chain(zeros.map(|col| Lin::cell(here(col)))));
+
     let gate = here(c.last.col);
     let one = Lin::constant(Block128::ONE);
 
@@ -984,6 +1009,36 @@ fn shifted(b: &mut Builder<'_, '_, '_>, shift: &Shift, stride: usize, hold: &Lin
         b.product(
             &Lin::zero(),
             &[hold.clone(), moved],
+            &[],
+            Phase::Row,
+            Assign::None,
+        );
+    }
+}
+
+fn bound(b: &mut Builder<'_, '_, '_>, r: &Words, borrow: &Words) {
+    let g = b.geometry;
+    let width = g.width();
+
+    for t in 0..width {
+        let a = (g.r_max[t / 32] >> (t % 32)) & 1;
+
+        let carry_in = match t {
+            0 => Lin::zero(),
+            _ => Lin::cell(here(borrow.bit(t - 1))),
+        };
+
+        let carry_out = match t + 1 < width {
+            true => Lin::cell(here(borrow.bit(t))),
+            false => Lin::zero(),
+        };
+
+        let minuend = Lin::constant(Block128::from(u128::from(a ^ 1))).plus(&carry_in);
+        let subtrahend = Lin::cell(here(r.bit(t))).plus(&carry_in);
+
+        b.product(
+            &carry_out.plus(&carry_in),
+            &[minuend, subtrahend],
             &[],
             Phase::Row,
             Assign::None,

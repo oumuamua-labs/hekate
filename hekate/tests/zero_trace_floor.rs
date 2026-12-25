@@ -5,7 +5,9 @@
 //! What each shipped table raises against an all-zero trace.
 
 use hekate_aes::{Aes128Chiplet, Aes256Chiplet};
-use hekate_gadgets::chiplets::modmul::{PALLAS_P, PALLAS_Q, RSA_2048, RSA_3072, RSA_4096};
+use hekate_gadgets::chiplets::modmul::{
+    PALLAS_P, PALLAS_Q, PRODUCT_64, PRODUCT_768, PRODUCT_7040, RSA_2048, RSA_3072, RSA_4096,
+};
 use hekate_gadgets::{IntArithmeticChiplet, ModmulChiplet, RamChiplet, RomChiplet};
 use hekate_keccak::KeccakChiplet;
 use hekate_math::{Block256, Flat, TowerField};
@@ -36,11 +38,14 @@ const EXPECTED: &[(&str, &str, Floor)] = &[
     ("u32",    "ArithmeticChiplet", Floor { roots: 252,  roots_violated: 0,  pins_firing: 1,  boundaries_nonzero: 0 }),
     ("u64",    "ArithmeticChiplet", Floor { roots: 476,  roots_violated: 0,  pins_firing: 1,  boundaries_nonzero: 0 }),
     ("",       "Sha256Chiplet",     Floor { roots: 1960, roots_violated: 0,  pins_firing: 7,  boundaries_nonzero: 0 }),
-    ("",       "ModmulRsa2048",     Floor { roots: 2971, roots_violated: 18, pins_firing: 2,  boundaries_nonzero: 0 }),
-    ("",       "ModmulRsa3072",     Floor { roots: 4001, roots_violated: 10, pins_firing: 2,  boundaries_nonzero: 0 }),
-    ("",       "ModmulRsa4096",     Floor { roots: 5769, roots_violated: 26, pins_firing: 2,  boundaries_nonzero: 0 }),
-    ("",       "ModmulPallasP",     Floor { roots: 928,  roots_violated: 20, pins_firing: 1,  boundaries_nonzero: 0 }),
-    ("",       "ModmulPallasQ",     Floor { roots: 928,  roots_violated: 20, pins_firing: 1,  boundaries_nonzero: 0 }),
+    ("",       "ModmulRsa2048",     Floor { roots: 3052, roots_violated: 18, pins_firing: 3,  boundaries_nonzero: 0 }),
+    ("",       "ModmulRsa3072",     Floor { roots: 4122, roots_violated: 10, pins_firing: 3,  boundaries_nonzero: 0 }),
+    ("",       "ModmulRsa4096",     Floor { roots: 5930, roots_violated: 26, pins_firing: 3,  boundaries_nonzero: 0 }),
+    ("",       "ModmulPallasP",     Floor { roots: 932,  roots_violated: 20, pins_firing: 1,  boundaries_nonzero: 0 }),
+    ("",       "ModmulPallasQ",     Floor { roots: 932,  roots_violated: 20, pins_firing: 1,  boundaries_nonzero: 0 }),
+    ("",       "ModmulProduct64",   Floor { roots: 49,   roots_violated: 6,  pins_firing: 1,  boundaries_nonzero: 0 }),
+    ("",       "ModmulProduct768",  Floor { roots: 1030, roots_violated: 37, pins_firing: 1,  boundaries_nonzero: 0 }),
+    ("",       "ModmulProduct7040", Floor { roots: 38596, roots_violated: 332, pins_firing: 1, boundaries_nonzero: 0 }),
     ("dsa44",  "MlDsaCtrl",         Floor { roots: 32,   roots_violated: 0,  pins_firing: 18, boundaries_nonzero: 0 }),
     ("dsa44",  "SamplerChiplet",    Floor { roots: 533,  roots_violated: 1,  pins_firing: 60, boundaries_nonzero: 0 }),
     ("dsa44",  "KeccakChiplet",     Floor { roots: 1600, roots_violated: 0,  pins_firing: 26, boundaries_nonzero: 0 }),
@@ -179,7 +184,18 @@ fn all_tables() -> Vec<(&'static str, ChipletDef<F>)> {
         ),
     ];
 
-    for params in [RSA_2048, RSA_3072, RSA_4096, PALLAS_P, PALLAS_Q] {
+    let presets = [
+        RSA_2048,
+        RSA_3072,
+        RSA_4096,
+        PALLAS_P,
+        PALLAS_Q,
+        PRODUCT_64,
+        PRODUCT_768,
+        PRODUCT_7040,
+    ];
+
+    for params in presets {
         let chiplet = ModmulChiplet::new(params, PROBE_BLOCKS).unwrap();
         defs.push(("", chiplet.def().unwrap()));
     }

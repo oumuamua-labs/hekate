@@ -42,9 +42,13 @@ impl RowCtx<'_, '_, '_, '_, SingleCols> {
         eval.words(tb, row, &c.x, &witness.x)?;
         eval.words(tb, row, &c.y, &witness.y)?;
         eval.words(tb, row, &c.r, &witness.r)?;
-        eval.words(tb, row, &c.q, &witness.q)?;
         eval.words(tb, row, &c.carry, self.carry)?;
-        eval.words(tb, row, &c.borrow, &witness.borrows)?;
+
+        if let Some(reduction) = &c.reduction {
+            eval.words(tb, row, &reduction.q, &witness.q)?;
+            eval.words(tb, row, &reduction.borrow, &witness.borrows)?;
+        }
+
         eval.flag(tb, row, &c.emit, u8::from(row < self.calls))?;
         eval.run(Phase::Row);
 
@@ -81,6 +85,7 @@ impl RowCtx<'_, '_, '_, '_, SystolicCols> {
 
         let last = rho + 1 == per_call || row + 1 == self.num_rows;
         let emit = rho == 0 && row / per_call < self.calls;
+        let idle = rho == 0 && row / per_call >= self.calls;
 
         let tb = &mut *self.tb;
         let eval = &mut *self.eval;
@@ -95,6 +100,7 @@ impl RowCtx<'_, '_, '_, '_, SystolicCols> {
         eval.flag(tb, row, &c.b_in, b_in)?;
         eval.flag(tb, row, &c.last, u8::from(last))?;
         eval.flag(tb, row, &c.emit, u8::from(emit))?;
+        eval.flag(tb, row, &c.idle, u8::from(idle))?;
         eval.run(Phase::Row);
         eval.store(tb, row)?;
         eval.run(Phase::Carry);
@@ -364,7 +370,7 @@ impl Witness {
             x: vec![0; span],
             y: vec![0; g.words],
             q: vec![0; g.q_words],
-            r: vec![0; span],
+            r: vec![0; span.max(g.r_words)],
             m: vec![0; span],
             carries: vec![0; g.columns + 1],
             borrows: vec![0; span],
@@ -392,16 +398,17 @@ impl Witness {
                 self.x[..words].copy_from_slice(call.x());
                 self.y.copy_from_slice(call.y());
                 self.q.copy_from_slice(&call.q);
-                self.r[..words].copy_from_slice(call.result());
-                self.m[..words].copy_from_slice(call.modulus());
+                self.r[..g.r_words].copy_from_slice(call.result());
+                self.m[..call.modulus().len()].copy_from_slice(call.modulus());
             }
             None => {
                 self.y.fill(0);
                 self.q.fill(0);
 
-                match g.modulus.is_empty() {
-                    true => self.m[0] = 1,
-                    false => self.m[..words].copy_from_slice(&g.modulus),
+                match (g.reduces, g.modulus.is_empty()) {
+                    (false, _) => {}
+                    (true, true) => self.m[0] = 1,
+                    (true, false) => self.m[..words].copy_from_slice(&g.modulus),
                 }
             }
         }
@@ -597,7 +604,9 @@ mod tests {
 
     use crate::atoms::exp_form::ExpBasis;
     use crate::chiplets::modmul::request::ModmulRequest;
-    use crate::chiplets::modmul::{ModmulParams, PALLAS_P, PALLAS_P_MODULUS, RSA_2048, RSA_3072};
+    use crate::chiplets::modmul::{
+        ModmulParams, PALLAS_P, PALLAS_P_MODULUS, PRODUCT_768, RSA_2048, RSA_3072,
+    };
 
     struct Statement {
         program: CircuitProgram<Block256>,
@@ -862,18 +871,30 @@ mod tests {
         decrement(&mut forged.q);
         add_assign(&mut forged.r, &PALLAS_P_MODULUS);
 
-        let Cols::Single(c) = &st.chiplet.layout.cols else {
+        let Cols::Single(SingleCols {
+            reduction: Some(reduction),
+            ..
+        }) = &st.chiplet.layout.cols
+        else {
             unreachable!();
         };
 
         let top = 32 * PALLAS_P.words - 1;
 
         let mut chiplet = st.chiplet.trace(slice::from_ref(&forged)).unwrap();
-        xor_b32(&mut chiplet, c.borrow.phys + top / 32, 0, 1 << (top % 32));
+        xor_b32(
+            &mut chiplet,
+            reduction.borrow.phys + top / 32,
+            0,
+            1 << (top % 32),
+        );
 
         let plan = &st.chiplet.plan;
         let carry_in = Cell {
-            col: c.borrow.bit(st.chiplet.geometry.width() - 2).index(),
+            col: reduction
+                .borrow
+                .bit(st.chiplet.geometry.width() - 2)
+                .index(),
             next: false,
         };
 
@@ -1104,5 +1125,108 @@ mod tests {
         });
 
         st.assert_sole_root(&honest, &forged, chiplet, per_call - 1, root);
+    }
+
+    #[test]
+    fn product_digit_forge_rejected() {
+        let st = Statement::new(PRODUCT_768, 1);
+        let g = &st.chiplet.geometry;
+        let plan = &st.chiplet.plan;
+
+        let x: Vec<u32> = (0..PRODUCT_768.words as u32)
+            .map(|i| 0x9e37_79b9 ^ i)
+            .collect();
+        let honest = ModmulCall::new(&PRODUCT_768, &x, &x, &[]).unwrap();
+
+        let closings: Vec<usize> = plan
+            .roots
+            .iter()
+            .enumerate()
+            .filter(|(_, root)| root.assign == Assign::Coords)
+            .map(|(i, _)| i)
+            .collect();
+
+        for column in [1, g.columns - 2] {
+            let bit = g.digit * column;
+
+            let mut forged = ModmulCall::new(&PRODUCT_768, &x, &x, &[]).unwrap();
+            forged.r[bit / 32] ^= 1 << (bit % 32);
+
+            let mut witness = Witness::new(g);
+            witness.load(g, Some(&honest)).unwrap();
+            witness.r[bit / 32] ^= 1 << (bit % 32);
+
+            let gamma = cells(plan, plan.roots[closings[column]].out);
+            let root = sole_root(plan, |root| {
+                root.assign == Assign::None
+                    && matches!(root.form, Form::Product { .. })
+                    && cells(plan, root.out) == gamma
+            });
+
+            st.assert_sole_root(
+                slice::from_ref(&honest),
+                slice::from_ref(&forged),
+                single_trace(&st, &witness),
+                0,
+                root,
+            );
+        }
+    }
+
+    #[test]
+    fn product_carry_reset_rejected() {
+        let st = Statement::new(PRODUCT_768, 1);
+        let g = &st.chiplet.geometry;
+        let plan = &st.chiplet.plan;
+
+        let top = g.columns - 1;
+        let bit = g.digit * top;
+        let beta = 1u128 << (g.carry_bits - 1);
+
+        let x: Vec<u32> = (0..PRODUCT_768.words as u32)
+            .map(|i| 0x9e37_79b9 ^ i)
+            .collect();
+        let honest = ModmulCall::new(&PRODUCT_768, &x, &x, &[]).unwrap();
+
+        let mut witness = Witness::new(g);
+        witness.load(g, Some(&honest)).unwrap();
+
+        let carry = witness.carries[top] - beta;
+
+        assert_ne!(carry, 0);
+        assert_eq!(bigint::bits(&witness.r, bit, g.digit), carry);
+
+        let mut forged = ModmulCall::new(&PRODUCT_768, &x, &x, &[]).unwrap();
+
+        for b in bit..bit + g.digit {
+            forged.r[b / 32] &= !(1 << (b % 32));
+            witness.r[b / 32] &= !(1 << (b % 32));
+        }
+
+        witness.carries[top] = beta;
+
+        let closing = plan
+            .roots
+            .iter()
+            .enumerate()
+            .filter(|(_, root)| root.assign == Assign::Coords)
+            .map(|(i, _)| i)
+            .nth(top - 1)
+            .unwrap();
+
+        let gamma = cells(plan, plan.roots[closing].out);
+        let root = sole_root(plan, |root| {
+            root.assign == Assign::None
+                && matches!(root.form, Form::Product { .. })
+                && cells(plan, root.out) == gamma
+        });
+
+        st.assert_sole_root(
+            slice::from_ref(&honest),
+            slice::from_ref(&forged),
+            single_trace(&st, &witness),
+            0,
+            root,
+        );
     }
 }

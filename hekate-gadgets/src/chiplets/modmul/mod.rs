@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Products of big integers, each call proving `r = x · y mod M` with
-//! `r < M` for any `x` and `y` of the table's width, unreduced included.
+//! `r < M` for any `x` and `y` of the table's width, those past `M`
+//! included, or in unreduced tables the whole product `r = x · y`.
 //! Host tables request products over the table's bus with `ModmulRequest`.
 //! The modulus is constant in the constraints of fixed tables, and under
 //! public moduli each call carries its words, which the host must pin.
@@ -200,6 +201,45 @@ pub const PALLAS_Q: ModmulParams = ModmulParams {
     modulus: Modulus::Fixed(&PALLAS_Q_MODULUS),
 };
 
+/// Whole 64-bit products of 32-bit operands, one per row.
+/// A proof-of-concept preset for an external study.
+pub const PRODUCT_64: ModmulParams = ModmulParams {
+    name: "ModmulProduct64",
+    bus_id: "modmul_product64",
+    words: 1,
+    digit_bits: 16,
+    limb_digits: 2,
+    limbs_per_row: 1,
+    degree: 9,
+    modulus: Modulus::Unreduced,
+};
+
+/// Whole 768-bit products of 384-bit operands, one per row.
+/// A proof-of-concept preset for an external study.
+pub const PRODUCT_768: ModmulParams = ModmulParams {
+    name: "ModmulProduct768",
+    bus_id: "modmul_product768",
+    words: 12,
+    digit_bits: 24,
+    limb_digits: 4,
+    limbs_per_row: 4,
+    degree: 9,
+    modulus: Modulus::Unreduced,
+};
+
+/// Whole 7,040-bit products of 3,520-bit operands, one per row.
+/// A proof-of-concept preset for an external study.
+pub const PRODUCT_7040: ModmulParams = ModmulParams {
+    name: "ModmulProduct7040",
+    bus_id: "modmul_product7040",
+    words: 110,
+    digit_bits: 24,
+    limb_digits: 4,
+    limbs_per_row: 37,
+    degree: 9,
+    modulus: Modulus::Unreduced,
+};
+
 /// Source of the modulus one table multiplies under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Modulus {
@@ -208,6 +248,9 @@ pub enum Modulus {
 
     /// Words each call carries on the bus, top bit set.
     Public,
+
+    /// No modulus, the result holding the whole product.
+    Unreduced,
 }
 
 /// Widths, degree and modulus source of one modmul table.
@@ -216,7 +259,8 @@ pub struct ModmulParams {
     /// Table name in the program.
     pub name: &'static str,
 
-    /// Bus the table answers requests on.
+    /// Bus the table answers requests on. Its key carries no mode or fixed
+    /// modulus, and its endpoints must share mode, words and modulus.
     pub bus_id: &'static str,
 
     /// Operand width in 32-bit words.
@@ -228,13 +272,14 @@ pub struct ModmulParams {
     /// Digits per limb of x and M.
     pub limb_digits: usize,
 
-    /// Limbs each row multiplies, every limb under fixed moduli.
+    /// Limbs each row multiplies, every limb under
+    /// fixed moduli and in unreduced tables.
     pub limbs_per_row: usize,
 
     /// Highest constraint degree, odd, from 5 to 13.
     pub degree: usize,
 
-    /// Fixed constant or per-call public words.
+    /// Fixed constant, per-call public words or none.
     pub modulus: Modulus,
 }
 
@@ -255,9 +300,11 @@ struct Geometry {
     limbs: usize,
     rows_per_call: usize,
     degree: usize,
+    reduces: bool,
     modulus: Vec<u32>,
     modulus_limbs: Vec<u128>,
     r_max: Vec<u32>,
+    r_words: usize,
     q_words: usize,
     q_bits: usize,
     y_digits: usize,
@@ -300,8 +347,11 @@ impl Geometry {
         let rows_per_call = limbs / params.limbs_per_row;
 
         let shape = match (rows_per_call, params.modulus) {
-            (1, Modulus::Fixed(_)) => Shape::Single,
+            (1, Modulus::Fixed(_) | Modulus::Unreduced) => Shape::Single,
             (2.., Modulus::Public) if params.limbs_per_row == 1 => Shape::Systolic,
+            (_, Modulus::Unreduced) => {
+                return Err(invalid("unreduced product takes one call per row"));
+            }
             _ => {
                 return Err(invalid(
                     "fixed modulus takes one call per row, a public one a limb per row",
@@ -314,23 +364,28 @@ impl Geometry {
             Modulus::Fixed(_) => {
                 return Err(invalid("fixed modulus takes the operand width"));
             }
-            Modulus::Public => Vec::new(),
+            Modulus::Public | Modulus::Unreduced => Vec::new(),
         };
 
-        let modulus_bits = match params.modulus {
-            Modulus::Fixed(_) => bigint::bit_length(&modulus),
-            Modulus::Public => width,
-        };
+        let q_bits = match params.modulus {
+            Modulus::Fixed(_) => {
+                let modulus_bits = bigint::bit_length(&modulus);
 
-        if modulus_bits < 2 {
-            return Err(invalid("a fixed modulus must be at least 2"));
-        }
+                if modulus_bits < 2 {
+                    return Err(invalid("a fixed modulus must be at least 2"));
+                }
+
+                2 * width + 1 - modulus_bits
+            }
+            Modulus::Public => width + 1,
+            Modulus::Unreduced => 0,
+        };
 
         let modulus_limbs: Vec<u128> = match params.modulus {
             Modulus::Fixed(_) => (0..limbs)
                 .map(|i| bigint::bits(&modulus, limb * i, limb))
                 .collect(),
-            Modulus::Public => Vec::new(),
+            Modulus::Public | Modulus::Unreduced => Vec::new(),
         };
 
         let mut r_max = modulus.clone();
@@ -343,11 +398,11 @@ impl Geometry {
             borrow = d >> 63;
         }
 
-        let q_bits = 2 * width + 1 - modulus_bits;
         let q_words = q_bits.div_ceil(32);
+        let r_words = result_words(params);
         let y_digits = width.div_ceil(digit);
         let q_digits = q_bits.div_ceil(digit);
-        let r_digits = y_digits;
+        let r_digits = (32 * r_words).div_ceil(digit);
         let slots = y_digits.max(q_digits);
 
         let m_limbs = match params.modulus {
@@ -356,11 +411,17 @@ impl Geometry {
                 .rposition(|&limb| limb != 0)
                 .map_or(0, |i| i + 1),
             Modulus::Public => limbs,
+            Modulus::Unreduced => 0,
         };
 
         let a_top = params.limb_digits * (limbs - 1) + y_digits - 1;
-        let b_top = params.limb_digits * (m_limbs - 1) + q_digits - 1;
-        let columns = a_top.max(b_top).max(r_digits - 1) + 1;
+
+        let top = match m_limbs {
+            0 => a_top,
+            _ => a_top.max(params.limb_digits * (m_limbs - 1) + q_digits - 1),
+        };
+
+        let columns = top.max(r_digits - 1) + 1;
 
         let tail = slots.saturating_sub(params.limb_digits);
 
@@ -384,9 +445,11 @@ impl Geometry {
             limbs,
             rows_per_call,
             degree: params.degree,
+            reduces: params.modulus != Modulus::Unreduced,
             modulus,
             modulus_limbs,
             r_max,
+            r_words,
             q_words,
             q_bits,
             y_digits,
@@ -420,7 +483,7 @@ impl Geometry {
     }
 
     fn r_digit_bits(&self, k: usize) -> usize {
-        Self::present(self.width(), self.digit, k)
+        Self::present(32 * self.r_words, self.digit, k)
     }
 
     fn limb_bits(&self, i: usize) -> usize {
@@ -430,7 +493,7 @@ impl Geometry {
     fn modulus_limb_max(&self, i: usize) -> u128 {
         match self.modulus_limbs.get(i) {
             Some(&limb) => limb,
-            None if self.modulus.is_empty() => mask(self.limb_bits(i)),
+            None if self.reduces && self.modulus.is_empty() => mask(self.limb_bits(i)),
             None => 0,
         }
     }
@@ -520,8 +583,8 @@ impl Geometry {
     }
 }
 
-/// Table proving modular products, with the plan
-/// its constraints, trace and prover kernel share.
+/// Table proving modular or whole products, with the
+/// plan its constraints, trace and prover kernel share.
 pub struct ModmulChiplet {
     params: ModmulParams,
     geometry: Geometry,
@@ -641,7 +704,8 @@ impl ModmulChiplet {
     }
 }
 
-/// One product `x · y mod M` with its quotient, wiped on drop.
+/// One product `x · y mod M` with its quotient, or the
+/// whole `x · y` in unreduced tables, wiped on drop.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct ModmulCall {
     #[zeroize(skip)]
@@ -654,7 +718,8 @@ pub struct ModmulCall {
 }
 
 impl ModmulCall {
-    /// Computes `x · y mod modulus` and its quotient, branch-free.
+    /// Computes `x · y mod modulus` and its quotient, branch-free, or
+    /// the whole `x · y` in unreduced tables, where `modulus` is empty.
     pub fn new(
         params: &ModmulParams,
         x: &[u32],
@@ -663,7 +728,15 @@ impl ModmulCall {
     ) -> errors::Result<Self> {
         let words = params.words;
 
-        if x.len() != words || y.len() != words || modulus.len() != words {
+        let modulus_words = match params.modulus {
+            Modulus::Unreduced if !modulus.is_empty() => {
+                return Err(invalid("unreduced product takes no modulus"));
+            }
+            Modulus::Unreduced => 0,
+            Modulus::Fixed(_) | Modulus::Public => words,
+        };
+
+        if x.len() != words || y.len() != words || modulus.len() != modulus_words {
             return Err(invalid("operands and modulus take the table's width"));
         }
 
@@ -673,7 +746,7 @@ impl ModmulCall {
             Modulus::Fixed(fixed) if fixed != modulus => {
                 return Err(invalid("fixed table proves its own modulus only"));
             }
-            Modulus::Fixed(_) => Vec::new(),
+            Modulus::Fixed(_) | Modulus::Unreduced => Vec::new(),
             Modulus::Public if modulus_bits != 32 * words => {
                 return Err(invalid("public modulus needs its top bit set"));
             }
@@ -681,23 +754,31 @@ impl ModmulCall {
         };
 
         let mut product = vec![0u32; 2 * words];
-        let mut q = vec![0u32; quotient_words(words, modulus_bits)];
-        let mut acc = vec![0u32; words + 1];
 
         bigint::mul(x, y, &mut product);
 
-        let divided = bigint::divrem(&product, modulus, &mut q, &mut acc);
+        let (q, r) = match params.modulus {
+            Modulus::Unreduced => (Vec::new(), product),
+            Modulus::Fixed(_) | Modulus::Public => {
+                let mut q = vec![0u32; quotient_words(words, modulus_bits)];
+                let mut acc = vec![0u32; words + 1];
 
-        product.zeroize();
+                let divided = bigint::divrem(&product, modulus, &mut q, &mut acc);
 
-        if let Err(error) = divided {
-            q.zeroize();
-            acc.zeroize();
+                product.zeroize();
 
-            return Err(error);
-        }
+                if let Err(error) = divided {
+                    q.zeroize();
+                    acc.zeroize();
 
-        acc.truncate(words);
+                    return Err(error);
+                }
+
+                acc.truncate(words);
+
+                (q, acc)
+            }
+        };
 
         Ok(Self {
             params: *params,
@@ -705,7 +786,7 @@ impl ModmulCall {
             y: y.to_vec(),
             modulus: public,
             q,
-            r: acc,
+            r,
         })
     }
 
@@ -719,15 +800,15 @@ impl ModmulCall {
         &self.y
     }
 
-    /// Reads the modulus.
+    /// Reads the modulus, empty in unreduced tables.
     pub fn modulus(&self) -> &[u32] {
         match self.params.modulus {
             Modulus::Fixed(fixed) => fixed,
-            Modulus::Public => &self.modulus,
+            Modulus::Public | Modulus::Unreduced => &self.modulus,
         }
     }
 
-    /// Reads `x · y mod M`.
+    /// Reads `x · y mod M`, or the whole `x · y` in unreduced tables.
     pub fn result(&self) -> &[u32] {
         &self.r
     }
@@ -735,17 +816,16 @@ impl ModmulCall {
 
 /// Builds the bus schema hosts request products of `params` on.
 pub fn service(params: &ModmulParams) -> Service {
-    let labels: &[ChallengeLabel] = match params.modulus {
-        Modulus::Fixed(_) => &[X_LABEL, Y_LABEL, R_LABEL],
-        Modulus::Public => &[X_LABEL, Y_LABEL, R_LABEL, M_LABEL],
-    };
+    let groups = [
+        (X_LABEL, params.words),
+        (Y_LABEL, params.words),
+        (R_LABEL, result_words(params)),
+        (M_LABEL, public_words(params)),
+    ];
 
-    let mut slots = Vec::with_capacity(labels.len() * params.words + 1);
-    for &label in labels {
-        slots.extend(core::iter::repeat_n(
-            ServiceSlot::Value(label),
-            params.words,
-        ));
+    let mut slots = Vec::with_capacity(groups.iter().map(|&(_, words)| words).sum::<usize>() + 1);
+    for (label, words) in groups {
+        slots.extend(core::iter::repeat_n(ServiceSlot::Value(label), words));
     }
 
     slots.push(ServiceSlot::EmitRank);
@@ -754,6 +834,20 @@ pub fn service(params: &ModmulParams) -> Service {
         bus_id: params.bus_id,
         kind: BusKind::Permutation,
         slots,
+    }
+}
+
+fn result_words(params: &ModmulParams) -> usize {
+    match params.modulus {
+        Modulus::Unreduced => 2 * params.words,
+        Modulus::Fixed(_) | Modulus::Public => params.words,
+    }
+}
+
+fn public_words(params: &ModmulParams) -> usize {
+    match params.modulus {
+        Modulus::Public => params.words,
+        Modulus::Fixed(_) | Modulus::Unreduced => 0,
     }
 }
 
@@ -803,6 +897,13 @@ fn fix_selectors(cx: &mut Circuit<F>, geometry: &Geometry, cols: &Cols, calls: u
                 values
             };
 
+            let opening = |len: usize| {
+                let mut values = vec![F::ZERO; len];
+                values[0] = F::ONE;
+
+                values
+            };
+
             let last = match partial {
                 0 => FixedShape::Cadence {
                     stride: per_call,
@@ -826,8 +927,28 @@ fn fix_selectors(cx: &mut Circuit<F>, geometry: &Geometry, cols: &Cols, calls: u
                 ]),
             };
 
-            let mut opening = vec![F::ZERO; per_call];
-            opening[0] = F::ONE;
+            let idle = match partial {
+                0 => FixedShape::Cadence {
+                    stride: per_call,
+                    count: whole - calls,
+                    origin: calls * per_call,
+                    values: opening(per_call),
+                },
+                _ => FixedShape::Segments(vec![
+                    CadenceSegment {
+                        stride: per_call,
+                        count: whole - calls,
+                        origin: calls * per_call,
+                        values: opening(per_call),
+                    },
+                    CadenceSegment {
+                        stride: partial,
+                        count: 1,
+                        origin: whole * per_call,
+                        values: opening(partial),
+                    },
+                ]),
+            };
 
             cx.fix(c.last.col, last);
             cx.fix(
@@ -836,9 +957,10 @@ fn fix_selectors(cx: &mut Circuit<F>, geometry: &Geometry, cols: &Cols, calls: u
                     stride: per_call,
                     count: calls,
                     origin: 0,
-                    values: opening,
+                    values: opening(per_call),
                 },
             );
+            cx.fix(c.idle.col, idle);
         }
     }
 }

@@ -8,7 +8,8 @@ powers of one field element. A verifier that accepts a trace learns only
 that the roots vanish on it. This package proves, in Lean 4 on the model
 in `../../formal`, that vanishing roots force the integer equation each
 atom means, and that the modmul chiplet answers every product request
-with X·Y mod M whenever M is nonzero.
+with X·Y mod M whenever M is nonzero, and with the whole product X·Y
+in a table that does not reduce.
 
 The theorems read their operand cells as bits. `Sat` in the root model
 holds every committed cell to its column's field, and the note [*Column
@@ -31,16 +32,20 @@ and the two modular atoms, `mod_add` (`modAdd_eq`) and `mod_reduction`
 
 ## The modmul chiplet
 
-Programs that verify RSA signatures or compute over the Pallas field
-take their products modulo M from the modmul chiplet and build on the
-results. The verifier learns only that the chiplet's constraints vanish
+Programs that verify RSA signatures, compute over the Pallas field or
+multiply wide integers take their products from the modmul chiplet and
+build on the results. The verifier learns only that the chiplet's constraints vanish
 on its trace, and the proofs in `HekateGadgets/Modmul/` show that this
 forces the right product. They read each column of X·Y = M·Q + R off
 powers of one field element of order 2¹²⁸ − 1, the way the chiplet
 checks it, and sum the columns of every call. `table_multiplies` then
-gives R = X·Y mod M on every call the table answers, and
-`request_multiplies` carries that product to every request on the bus,
-which lets each program rely on the results it uses.
+gives R = X·Y mod M on every call a reducing table answers and R = X·Y
+on every call to one that does not, and `request_multiplies` carries
+that product to every request on the bus, which lets each program rely
+on the results it uses. On the rows without a call the pins fix the key,
+and `single_idle` and `systolic_idle` give X = Y = R = 0 there, with
+M = 1 on the first row of each block past the calls of a table of
+calls of several rows, up to the height the table is built for.
 
 ## What it assumes
 
@@ -65,9 +70,9 @@ The modmul theorems hold for any table that matches the transcription's
 in every field and in the values of its roots. `Cross.lean` checks that
 the tables hekate's code writes for `data/modmul.txt` match it, the
 roots by their plans and by their values at one pseudo-random point.
-The theorems also take each modulus nonzero and the modmul chiplet as
-the only table answering its bus, two conditions the program that
-attaches the chiplet decides.
+The theorems also take the modulus of each reducing table nonzero and
+the modmul chiplet as the only table answering its bus, two conditions
+the program that attaches the chiplet decides.
 
 ## The gate
 

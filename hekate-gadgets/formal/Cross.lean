@@ -307,6 +307,7 @@ def readParams : List String → Except String Params
   | name :: busId :: words :: digit :: limb :: perRow :: degree :: modulus => do
     let modulus ← match modulus with
       | ["public"] => pure Modulus.onBus
+      | ["unreduced"] => pure Modulus.unreduced
       | "fixed" :: ws => Modulus.fixed <$> ws.mapM parseHex
       | _ => throw s!"unreadable modulus of {name}"
     return ⟨name, busId, ← parseNat words, ← parseNat digit, ← parseNat limb,
@@ -474,7 +475,8 @@ def rootKinds (roots : List Root) : List String :=
 
 /-! ## The check -/
 
-def presets : List Params := [rsa2048, rsa3072, rsa4096, pallasP, pallasQ]
+def presets : List Params :=
+  [rsa2048, rsa3072, rsa4096, pallasP, pallasQ, product64, product768, product7040]
 
 def checkLines (t : Table) (d : TableLines) : Except String Unit := do
   unless t.layout = d.layout do throw "the physical layout differs"

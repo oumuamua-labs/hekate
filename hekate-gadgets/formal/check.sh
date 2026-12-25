@@ -19,6 +19,7 @@ frozen=(
   HekateGadgets.IntArith.schoolbookMul_eq HekateGadgets.IntArith.modAdd_eq
   HekateGadgets.IntArith.modReduction_eq HekateGadgets.IntArith.bitPacking_toNat
   HekateGadgets.Modmul.table_multiplies HekateGadgets.Modmul.request_multiplies
+  HekateGadgets.Modmul.single_idle HekateGadgets.Modmul.systolic_idle
 )
 atoms=../../formal/data/atoms.txt
 modmul=data/modmul.txt
@@ -64,8 +65,8 @@ plant "$modmul" "boundary the table does not have" "1 boundaries, where the tran
   's/^boundaries 0$/boundaries 1/m'
 plant "$modmul" "bus reading another column" "the bus differs" \
   's/^(bus formal_modmul_fixed permutation 957 - column:)128 /${1}127 /m'
-plant "$modmul" "record counting one root more" "771 roots, where the transcription has 770" \
-  's/^roots 770$/roots 771/m'
+plant "$modmul" "record counting one root more" "773 roots, where the transcription has 772" \
+  's/^roots 772$/roots 773/m'
 plant "$modmul" "preset missing from the record" "the record has no preset ModmulPallasQ" \
   's/^params ModmulPallasQ /params ModmulPallasR /m'
 plant "$modmul" "plan line missing" "plan lines, where the transcription gives" \

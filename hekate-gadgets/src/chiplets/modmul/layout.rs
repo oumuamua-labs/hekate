@@ -72,10 +72,14 @@ pub(super) struct SingleCols {
     pub(super) x: Words,
     pub(super) y: Words,
     pub(super) r: Words,
-    pub(super) q: Words,
     pub(super) carry: Words,
-    pub(super) borrow: Words,
+    pub(super) reduction: Option<Reduction>,
     pub(super) emit: Flag,
+}
+
+pub(super) struct Reduction {
+    pub(super) q: Words,
+    pub(super) borrow: Words,
 }
 
 pub(super) struct SystolicCols {
@@ -89,6 +93,7 @@ pub(super) struct SystolicCols {
     pub(super) b_in: Flag,
     pub(super) last: Flag,
     pub(super) emit: Flag,
+    pub(super) idle: Flag,
 }
 
 pub(super) enum Cols {
@@ -243,15 +248,26 @@ impl<'c> Decl<'c> {
 
 pub(super) fn declare(decl: &mut Decl<'_>, geometry: &Geometry) -> Cols {
     match geometry.shape {
-        Shape::Single => Cols::Single(SingleCols {
-            x: decl.words(geometry.words),
-            y: decl.words(geometry.words),
-            r: decl.words(geometry.words),
-            q: decl.words(geometry.q_words),
-            carry: decl.words(((geometry.columns - 1) * geometry.carry_bits).div_ceil(32)),
-            borrow: decl.words(geometry.words),
-            emit: decl.flag(),
-        }),
+        Shape::Single => {
+            let x = decl.words(geometry.words);
+            let y = decl.words(geometry.words);
+            let r = decl.words(geometry.r_words);
+            let q = geometry.reduces.then(|| decl.words(geometry.q_words));
+            let carry = decl.words(((geometry.columns - 1) * geometry.carry_bits).div_ceil(32));
+            let reduction = q.map(|q| Reduction {
+                q,
+                borrow: decl.words(geometry.words),
+            });
+
+            Cols::Single(SingleCols {
+                x,
+                y,
+                r,
+                carry,
+                reduction,
+                emit: decl.flag(),
+            })
+        }
         Shape::Systolic => Cols::Systolic(SystolicCols {
             y: decl.words(geometry.words),
             q: decl.words(geometry.q_words),
@@ -263,6 +279,7 @@ pub(super) fn declare(decl: &mut Decl<'_>, geometry: &Geometry) -> Cols {
             b_in: decl.flag(),
             last: decl.flag(),
             emit: decl.flag(),
+            idle: decl.flag(),
         }),
     }
 }
