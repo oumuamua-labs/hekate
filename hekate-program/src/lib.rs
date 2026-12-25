@@ -698,7 +698,8 @@ pub fn validate_fixed_columns<F: TowerField>(
     layout: &[ColumnType],
     num_vars: Option<usize>,
 ) -> errors::Result<()> {
-    for (i, fc) in fixed.iter().enumerate() {
+    let mut pinned = vec![false; layout.len()];
+    for fc in fixed {
         if fc.col_idx >= layout.len() {
             return Err(errors::Error::Protocol {
                 protocol: "fixed_column",
@@ -708,13 +709,11 @@ pub fn validate_fixed_columns<F: TowerField>(
 
         validate_shape(&fc.shape, layout[fc.col_idx], num_vars)?;
 
-        for prior in &fixed[..i] {
-            if prior.col_idx == fc.col_idx {
-                return Err(errors::Error::Protocol {
-                    protocol: "fixed_column",
-                    message: "duplicate pin on same column",
-                });
-            }
+        if core::mem::replace(&mut pinned[fc.col_idx], true) {
+            return Err(errors::Error::Protocol {
+                protocol: "fixed_column",
+                message: "duplicate pin on same column",
+            });
         }
     }
 
