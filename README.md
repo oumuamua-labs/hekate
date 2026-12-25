@@ -177,7 +177,7 @@ AGPL-3.0-only. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 Linking against the proprietary prover shared library is covered by the
 [prover linking exception](LICENSE-EXCEPTION), an additional permission under AGPL section 7.
 
-Commercial licenses are available from Oumuamua Labs <info@oumuamua.dev>. The Free, Pro and Enterprise tiers
-are compared at [oumuamua.dev/hekate/pricing](https://oumuamua.dev/hekate/pricing).
+Commercial licenses are available from Oumuamua Labs. The Free, Pro and Enterprise tiers are compared
+at [oumuamua.dev/hekate/pricing](https://oumuamua.dev/hekate/pricing).
 
 Hekate does not accept external code contributions. See [CONTRIBUTING](CONTRIBUTING.md).

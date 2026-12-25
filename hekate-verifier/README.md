@@ -7,7 +7,7 @@
 
 *Copyright (c) 2026 Andrei Kochergin and Oumuamua Labs.*
 
-Verifier of [Hekate](https://oumuamua.dev/hekate), the Rust zero-knowledge proof engine, in pure Rust. It checks a
+Verifier of [Hekate](https://oumuamua.dev/hekate), the Rust zero-knowledge proof engine. It checks a
 proof that a program's constraints, pinned cells and bus relations hold over a committed trace and its chiplet tables,
 given the program, its public inputs and the proof bytes. Proofs are zero-knowledge by default and can be made in the
 clear; this crate verifies both. It runs no prover code and takes nothing from the prover on trust.
@@ -86,15 +86,15 @@ fn verify_one<P: Program<F> + Sync>(
 
 ## Features
 
-| Feature            | Default | Effect                                                                             |
-|:-------------------|:--------|:-----------------------------------------------------------------------------------|
-| `std`              | yes     | Standard library. Without it the crate is `no_std` with `alloc`.                   |
-| `blake3`           | yes     | BLAKE3 transcript and Merkle hashing.                                              |
-| `sha2`, `sha3`     | no      | SHA-256 or SHA3-256 hashing. The prover must use the same hash.                    |
-| `shake256`         | no      | SHAKE256 hashing at 512 bits. The prover must use the same hash.                   |
-| `parallel`         | yes     | Rayon pool for leaf hashing, the outer tests and `verify_batch`.                   |
-| `table-math`       | no      | Variable-time basis conversion, faster.                                            |
-| `transcript-trace` | no      | Records every transcript operation, to locate a prover/verifier divergence.        |
+| Feature            | Default | Effect                                                                      |
+|:-------------------|:--------|:----------------------------------------------------------------------------|
+| `std`              | yes     | Standard library. Without it the crate is `no_std` with `alloc`.            |
+| `blake3`           | yes     | BLAKE3 transcript and Merkle hashing.                                       |
+| `sha2`, `sha3`     | no      | SHA-256 or SHA3-256 hashing. The prover must use the same hash.             |
+| `shake256`         | no      | SHAKE256 hashing at 512 bits. The prover must use the same hash.            |
+| `parallel`         | yes     | Rayon pool for leaf hashing, the outer tests and `verify_batch`.            |
+| `table-math`       | no      | Variable-time basis conversion, faster.                                     |
+| `transcript-trace` | no      | Records every transcript operation, to locate a prover/verifier divergence. |
 
 Every value the verifier touches is public, which makes `table-math` safe for verification. Cargo applies the feature
 to every crate in the build that uses `hekate-math`, however: leave it off in a binary that also generates witnesses.
