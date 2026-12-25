@@ -16,8 +16,8 @@ use crate::fixed_tree::overlay_pins;
 use crate::fold_pool::{FoldPool, PoolTable};
 use crate::linearized::{self, RingGadget, linearized_coeffs};
 use crate::permutation::{
-    AlphaSchedule, BusColumn, BusFraction, BusGroup, PermutationCheckSpec, RankClock, Source,
-    TableClocks, bus_columns, bus_draw_events, bus_groups, h_planes, plane_basis,
+    AlphaSchedule, BusColumn, BusFraction, BusGroup, PermutationCheckSpec, PinIndex, RankClock,
+    Source, TableClocks, bus_columns, bus_draw_events, bus_groups, h_planes, plane_basis,
 };
 use crate::predicate::{
     AffineRow, ClaimLayout, Form, LevelEntry, PredicateRows, Unknown, WireRole, compile,
@@ -330,7 +330,7 @@ impl TableShape {
 
         ast.validate_order()?;
 
-        let mut sumcheck_degree = ast.max_degree() + 1;
+        let mut sumcheck_degree = ast.max_degree().saturating_add(1);
 
         if !statics.boundary.is_empty() {
             sumcheck_degree = sumcheck_degree.max(2);
@@ -346,7 +346,7 @@ impl TableShape {
             .map(|column| column_wires(column, statics.specs))
             .sum();
 
-        if sumcheck_degree + 1 > MAX_POINTS {
+        if sumcheck_degree >= MAX_POINTS {
             return Err(errors::Error::Protocol {
                 protocol: "air",
                 message: "sumcheck degree exceeds the interpolation stack bound",
@@ -740,14 +740,10 @@ impl<F: TowerField + HardwareField> TableRecord<'_, F> {
 
     fn fixed_nodes(&self, out: &mut Vec<Option<Flat<F>>>) -> errors::Result<()> {
         let columns = self.fixed.iter().map(|&(column, _)| column as usize);
-        let marks = fixed_only(self.ast, columns);
+        let marks = fixed_only(self.ast, columns.clone());
+        let pins = PinIndex::new(columns);
 
-        let public = |column: usize| {
-            self.fixed
-                .iter()
-                .find(|&&(fixed, _)| fixed as usize == column)
-                .map(|&(_, value)| value)
-        };
+        let public = |column: usize| pins.first_on(column).map(|at| self.fixed[at].1);
 
         fixed_values(self.ast, &marks, public, out)
     }
@@ -4509,5 +4505,33 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn fixed_nodes_match_pin_scan() {
+        let ast = rich_ast();
+        let levels = weighted_levels(&ast, true);
+
+        let mut record = weighted_record(&ast, &levels, 0, 4, 2, true);
+        record.fixed = vec![(2, mix(81)), (0, mix(82)), (2, mix(83)), (1, mix(84))];
+
+        let scan = |column: usize| {
+            record
+                .fixed
+                .iter()
+                .find(|&&(fixed, _)| fixed as usize == column)
+                .map(|&(_, value)| value)
+        };
+
+        let marks = fixed_only(&ast, [0, 1, 2]);
+
+        let mut expected = Vec::new();
+        fixed_values(&ast, &marks, scan, &mut expected).unwrap();
+
+        let mut nodes = Vec::new();
+        record.fixed_nodes(&mut nodes).unwrap();
+
+        assert_eq!(nodes, expected);
+        assert_eq!(nodes[2], Some(mix(81)));
     }
 }
