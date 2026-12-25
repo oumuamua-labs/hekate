@@ -4,12 +4,12 @@
 
 use alloc::vec::Vec;
 use flatbuffers::{Allocator, FlatBufferBuilder};
-use hekate_core::errors::{Error, Result};
+use hekate_core::errors::Result;
 use hekate_math::TowerField;
 use hekate_program::ProgramCell;
 use hekate_program::constraint::{ConstraintArena, ConstraintAst, ConstraintExpr, ExprId};
 
-use super::Interner;
+use super::{Interner, wire_err};
 use crate::generated::program as fb;
 
 pub fn serialize_ast<'a, F: TowerField, A: Allocator + 'a>(
@@ -54,25 +54,17 @@ pub fn deserialize_ast<F: TowerField>(
     fb_ast: fb::ConstraintAst<'_>,
     interner: &mut Interner,
 ) -> Result<ConstraintAst<F>> {
-    let fb_nodes = fb_ast.nodes().ok_or(Error::Protocol {
-        protocol: "wire",
-        message: "missing AST nodes",
-    })?;
+    let fb_nodes = fb_ast.nodes().ok_or(wire_err("missing AST nodes"))?;
 
     let mut arena = ConstraintArena::new();
-
     for i in 0..fb_nodes.len() {
         let node = fb_nodes.get(i);
         let expr = deserialize_expr::<F>(&node)?;
-        let id = arena.alloc(expr);
 
-        debug_assert_eq!(id.0, i as u32);
+        arena.alloc(expr);
     }
 
-    let fb_roots = fb_ast.roots().ok_or(Error::Protocol {
-        protocol: "wire",
-        message: "missing AST roots",
-    })?;
+    let fb_roots = fb_ast.roots().ok_or(wire_err("missing AST roots"))?;
     let roots: Vec<ExprId> = (0..fb_roots.len())
         .map(|i| ExprId(fb_roots.get(i)))
         .collect();
@@ -185,10 +177,9 @@ fn deserialize_expr<F: TowerField>(node: &fb::AstNode<'_>) -> Result<ConstraintE
             next_row: node.next_row(),
         })),
         fb::NodeTag::Const => {
-            let block = node.const_value().ok_or(Error::Protocol {
-                protocol: "wire",
-                message: "Const node missing value",
-            })?;
+            let block = node
+                .const_value()
+                .ok_or(wire_err("Const node missing value"))?;
 
             Ok(ConstraintExpr::Const(field_from_block::<F>(block)?))
         }
@@ -201,10 +192,7 @@ fn deserialize_expr<F: TowerField>(node: &fb::AstNode<'_>) -> Result<ConstraintE
             ExprId(node.right()),
         )),
         fb::NodeTag::Scale => {
-            let block = node.scalar().ok_or(Error::Protocol {
-                protocol: "wire",
-                message: "Scale node missing scalar",
-            })?;
+            let block = node.scalar().ok_or(wire_err("Scale node missing scalar"))?;
 
             Ok(ConstraintExpr::Scale(
                 field_from_block::<F>(block)?,
@@ -212,10 +200,9 @@ fn deserialize_expr<F: TowerField>(node: &fb::AstNode<'_>) -> Result<ConstraintE
             ))
         }
         fb::NodeTag::Sum => {
-            let children = node.sum_children().ok_or(Error::Protocol {
-                protocol: "wire",
-                message: "Sum node missing children",
-            })?;
+            let children = node
+                .sum_children()
+                .ok_or(wire_err("Sum node missing children"))?;
 
             let ids: Vec<ExprId> = (0..children.len())
                 .map(|i| ExprId(children.get(i)))
@@ -223,10 +210,7 @@ fn deserialize_expr<F: TowerField>(node: &fb::AstNode<'_>) -> Result<ConstraintE
 
             Ok(ConstraintExpr::Sum(ids))
         }
-        _ => Err(Error::Protocol {
-            protocol: "wire",
-            message: "unknown AST node tag",
-        }),
+        _ => Err(wire_err("unknown AST node tag")),
     }
 }
 
@@ -243,6 +227,7 @@ fn field_from_block<F: TowerField>(block: &fb::Block256) -> Result<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hekate_core::errors::Error;
     use hekate_math::Block128;
 
     type F = Block128;

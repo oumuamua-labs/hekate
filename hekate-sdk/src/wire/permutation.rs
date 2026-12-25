@@ -6,10 +6,10 @@ use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 use flatbuffers::{Allocator, FlatBufferBuilder};
-use hekate_core::errors::{Error, Result};
+use hekate_core::errors::Result;
 use hekate_program::permutation::{BusKind, ChallengeLabel, PermutationCheckSpec, Side, Source};
 
-use super::Interner;
+use super::{Interner, wire_err};
 use crate::generated::program as fb;
 
 const MAX_WAIVER_LEN: usize = 1024;
@@ -164,21 +164,14 @@ pub fn deserialize_bus_endpoint(
 ) -> Result<(String, PermutationCheckSpec)> {
     let bus_id = fb_ep
         .bus_id()
-        .ok_or(Error::Protocol {
-            protocol: "wire",
-            message: "missing bus_id",
-        })?
+        .ok_or(wire_err("missing bus_id"))?
         .to_string();
 
-    let fb_spec = fb_ep.spec().ok_or(Error::Protocol {
-        protocol: "wire",
-        message: "missing PermutationCheckSpec",
-    })?;
+    let fb_spec = fb_ep
+        .spec()
+        .ok_or(wire_err("missing PermutationCheckSpec"))?;
 
-    let fb_sources = fb_spec.sources().ok_or(Error::Protocol {
-        protocol: "wire",
-        message: "missing sources",
-    })?;
+    let fb_sources = fb_spec.sources().ok_or(wire_err("missing sources"))?;
 
     let mut sources = Vec::with_capacity(fb_sources.len());
     for i in 0..fb_sources.len() {
@@ -198,19 +191,11 @@ pub fn deserialize_bus_endpoint(
     let kind = match fb_spec.kind() {
         fb::BusKind::Permutation => BusKind::Permutation,
         fb::BusKind::Lookup => BusKind::Lookup,
-        _ => {
-            return Err(Error::Protocol {
-                protocol: "wire",
-                message: "unknown BusKind variant",
-            });
-        }
+        _ => return Err(wire_err("unknown BusKind variant")),
     };
 
     let mut spec = if fb_spec.has_recv_selector() {
-        let send = selector.ok_or(Error::Protocol {
-            protocol: "wire",
-            message: "paired spec missing send selector",
-        })?;
+        let send = selector.ok_or(wire_err("paired spec missing send selector"))?;
 
         PermutationCheckSpec::new_paired(sources, send, fb_spec.recv_selector() as usize, kind)
     } else {
@@ -222,10 +207,7 @@ pub fn deserialize_bus_endpoint(
 
     if let Some(reason) = fb_spec.clock_waiver_reason() {
         if reason.len() > MAX_WAIVER_LEN {
-            return Err(Error::Protocol {
-                protocol: "wire",
-                message: "clock_waiver_reason exceeds 1 KiB",
-            });
+            return Err(wire_err("clock_waiver_reason exceeds 1 KiB"));
         }
 
         spec = spec.with_clock_waiver(reason);
@@ -237,18 +219,14 @@ pub fn deserialize_bus_endpoint(
 }
 
 fn deserialize_source(entry: &fb::SourceEntry<'_>) -> Result<Source> {
-    let fb_source = entry.source().ok_or(Error::Protocol {
-        protocol: "wire",
-        message: "missing source",
-    })?;
+    let fb_source = entry.source().ok_or(wire_err("missing source"))?;
 
     match fb_source.kind() {
         fb::SourceKind::Column => Ok(Source::Column(fb_source.column_index() as usize)),
         fb::SourceKind::Columns => {
-            let indices = fb_source.column_indices().ok_or(Error::Protocol {
-                protocol: "wire",
-                message: "Columns source missing indices",
-            })?;
+            let indices = fb_source
+                .column_indices()
+                .ok_or(wire_err("Columns source missing indices"))?;
 
             let vec: Vec<usize> = (0..indices.len())
                 .map(|i| indices.get(i) as usize)
@@ -264,32 +242,22 @@ fn deserialize_source(entry: &fb::SourceEntry<'_>) -> Result<Source> {
         fb::SourceKind::EmitRank => match fb_source.side() {
             fb::EmitSide::Request => Ok(Source::EmitRank(Side::Request)),
             fb::EmitSide::Response => Ok(Source::EmitRank(Side::Response)),
-            _ => Err(Error::Protocol {
-                protocol: "wire",
-                message: "unknown EmitSide",
-            }),
+            _ => Err(wire_err("unknown EmitSide")),
         },
         fb::SourceKind::Constant => {
-            let block = fb_source.constant_value().ok_or(Error::Protocol {
-                protocol: "wire",
-                message: "Constant source missing value",
-            })?;
+            let block = fb_source
+                .constant_value()
+                .ok_or(wire_err("Constant source missing value"))?;
 
             if block.w2() != 0 || block.w3() != 0 {
-                return Err(Error::Protocol {
-                    protocol: "wire",
-                    message: "Constant source wider than u128",
-                });
+                return Err(wire_err("Constant source wider than u128"));
             }
 
             let val = block.w0() as u128 | ((block.w1() as u128) << 64);
 
             Ok(Source::Const(val))
         }
-        _ => Err(Error::Protocol {
-            protocol: "wire",
-            message: "unknown SourceKind",
-        }),
+        _ => Err(wire_err("unknown SourceKind")),
     }
 }
 
