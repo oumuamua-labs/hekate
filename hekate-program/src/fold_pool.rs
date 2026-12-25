@@ -81,6 +81,13 @@ impl PoolTable {
     }
 }
 
+struct PolyWeights<F: HardwareField> {
+    poly: usize,
+    first_role: usize,
+    role_powers: Vec<Flat<F>>,
+    eq: TensorProduct<F>,
+}
+
 /// Every table's committed polynomials in one fold:
 /// the layout, each unit's placement and role.
 pub struct FoldPool {
@@ -96,8 +103,8 @@ pub struct FoldPool {
     /// Leading noise blocks of each data polynomial.
     noise_blocks: Vec<usize>,
 
-    /// `Σ`, the roles over the pool.
-    num_sigma: usize,
+    /// Each data polynomial's first role, `Σ` after the last.
+    role_base: Vec<usize>,
 
     /// `θ̄`, the block challenges drawn.
     rho_vars: usize,
@@ -317,7 +324,7 @@ impl FoldPool {
             tables,
             runs,
             noise_blocks: noise,
-            num_sigma: role_base[poly_roles.len()],
+            role_base,
             rho_vars,
         })
     }
@@ -351,7 +358,7 @@ impl FoldPool {
 
     /// Returns `Σ`, the count of unit roles across the pool.
     pub fn num_sigma(&self) -> usize {
-        self.num_sigma
+        self.role_base.last().copied().unwrap_or(0)
     }
 
     /// Returns `θ̄`, the count of block challenges the eval draws.
@@ -386,25 +393,22 @@ impl FoldPool {
             });
         }
 
-        let one = Flat::from_raw(F::ONE);
-
-        let mut pows = Vec::with_capacity(self.num_sigma + 1);
-        let mut pow = one;
-
-        for _ in 0..=self.num_sigma {
-            pows.push(pow);
-            pow *= eta;
-        }
-
         let t = &self.tables[table];
 
-        let eqs: Vec<(usize, TensorProduct<F>)> = t
+        let polys: Vec<PolyWeights<F>> = t
             .polys()
             .map(|poly| {
-                (
+                let roles = self.role_base[poly]..self.role_base[poly + 1];
+                let first = power(eta, roles.start);
+
+                PolyWeights {
                     poly,
-                    TensorProduct::new(rho[..self.block_vars(poly)].to_vec()),
-                )
+                    first_role: roles.start,
+                    role_powers: iter::successors(Some(first), |&p| Some(p * eta))
+                        .take(roles.len())
+                        .collect(),
+                    eq: TensorProduct::new(rho[..self.block_vars(poly)].to_vec()),
+                }
             })
             .collect();
 
@@ -412,14 +416,14 @@ impl FoldPool {
         for placement in &t.units {
             let weight = match placement {
                 Some(p) => {
-                    let Some((_, eq)) = eqs.iter().find(|&&(poly, _)| poly == p.poly) else {
+                    let Some(at) = polys.iter().find(|at| at.poly == p.poly) else {
                         return Err(Error::Protocol {
                             protocol: "fold_pool",
                             message: "unit placed outside its table's polynomials",
                         });
                     };
 
-                    pows[p.sigma] * eq.evaluate_at_index(p.block)
+                    at.role_powers[p.sigma - at.first_role] * at.eq.evaluate_at_index(p.block)
                 }
                 None => Flat::from_raw(F::ZERO),
             };
@@ -429,7 +433,7 @@ impl FoldPool {
 
         Ok(UnitWeights {
             units,
-            shift: pows[self.num_sigma],
+            shift: power(eta, self.num_sigma()),
         })
     }
 
@@ -745,6 +749,22 @@ fn committed_cells(layout: &FoldLayout) -> usize {
         .polys()
         .iter()
         .fold(0usize, |cells, fold| cells.saturating_add(1 << fold.vars))
+}
+
+fn power<F: HardwareField>(base: Flat<F>, mut exponent: usize) -> Flat<F> {
+    let mut square = base;
+    let mut acc = Flat::from_raw(F::ONE);
+
+    while exponent > 0 {
+        if exponent & 1 == 1 {
+            acc *= square;
+        }
+
+        square *= square;
+        exponent >>= 1;
+    }
+
+    acc
 }
 
 #[cfg(test)]
@@ -1119,5 +1139,83 @@ mod tests {
         keys.dedup();
 
         assert_eq!(keys.len(), units);
+    }
+
+    #[test]
+    fn unit_weights_match_role_powers() {
+        let split = RingSwitchPlan::new(&[ColumnType::B128; 9], None, 1, 2, &[true; 9]).unwrap();
+        let blinded = RingSwitchPlan::new(&[ColumnType::B32; 3], None, 1, 2, &[true; 3]).unwrap();
+
+        let hidden = [(&split, 4), (&blinded, 4), (&split, 4)];
+        let hidden = FoldPool::new(&hidden, &small(true)).unwrap();
+
+        assert!(hidden.tables().iter().any(|table| !table.pieces.is_empty()));
+
+        let fixed = FixedBlocks {
+            columns: vec![1, 2],
+            clocks: 2,
+        };
+
+        let pinned =
+            RingSwitchPlan::with_fixed(&[ColumnType::B32; 4], None, 0, 2, &[true; 4], fixed)
+                .unwrap();
+        let bare = RingSwitchPlan::new(&[ColumnType::B32; 3], None, 0, 2, &[true; 3]).unwrap();
+
+        let reuse = VirtualExpander::new()
+            .pass_through(2, ColumnType::B32)
+            .reuse_pass_through(0, 1)
+            .build()
+            .unwrap();
+
+        let shared = RingSwitchPlan::new(
+            &[ColumnType::B32; 2],
+            Some(&reuse.expansion_entries()),
+            0,
+            0,
+            &[true; 3],
+        )
+        .unwrap();
+
+        let open = [(&pinned, 4), (&shared, 3), (&bare, 3), (&pinned, 5)];
+        let open = FoldPool::new(&open, &small(false)).unwrap();
+
+        assert!(open.tables().iter().any(|table| table.fixed.is_some()));
+
+        let [Some(first), _, Some(second)] = &open.tables()[1].units[..] else {
+            panic!("three units");
+        };
+
+        assert_eq!((first.poly, first.block), (second.poly, second.block));
+        assert_eq!(second.sigma, first.sigma + 1);
+
+        for pool in [&hidden, &open] {
+            let mut next = xorshift(0x5eed_1225);
+
+            let eta = next();
+            let rho: Vec<Flat<F>> = (0..pool.rho_vars()).map(|_| next()).collect();
+
+            let one = Flat::from_raw(F::ONE);
+            let repeated = |exponent: usize| (0..exponent).fold(one, |acc, _| acc * eta);
+
+            for (t, table) in pool.tables().iter().enumerate() {
+                let weights = pool.unit_weights(t, eta, &rho).unwrap();
+
+                assert_eq!(weights.shift, repeated(pool.num_sigma()));
+                assert_eq!(weights.units.len(), table.units.len());
+
+                for (placement, &weight) in table.units.iter().zip(&weights.units) {
+                    let expected = match placement {
+                        Some(p) => {
+                            let eq = TensorProduct::new(rho[..pool.block_vars(p.poly)].to_vec());
+
+                            repeated(p.sigma) * eq.evaluate_at_index(p.block)
+                        }
+                        None => Flat::from_raw(F::ZERO),
+                    };
+
+                    assert_eq!(weight, expected);
+                }
+            }
+        }
     }
 }
