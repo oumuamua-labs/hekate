@@ -172,7 +172,9 @@ pub fn deserialize_chiplet<F: TowerField>(
 
     let virtual_expander = fb_cd
         .virtual_expander()
-        .map(|e| expander::deserialize_expander(e))
+        .map(|e| {
+            expander::deserialize_expander(e, column_layout.len(), virtual_column_layout.len())
+        })
         .transpose()?;
 
     let fixed_columns = match fb_cd.fixed_columns() {

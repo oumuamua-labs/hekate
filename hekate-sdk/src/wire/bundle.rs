@@ -9,7 +9,7 @@ use core::convert::Infallible;
 use core::ops::{Deref, DerefMut};
 use flatbuffers::{Allocator, FlatBufferBuilder};
 use hekate_core::config::Config;
-use hekate_core::errors::{Error, Result};
+use hekate_core::errors::Result;
 use hekate_core::trace::{ColumnType, Trace};
 use hekate_math::TowerField;
 use hekate_program::chiplet::ChipletDef;
@@ -21,7 +21,7 @@ use hekate_program::{
 };
 use zeroize::Zeroizing;
 
-use super::{Interner, verifier_opts, wire_err};
+use super::{Interner, verifier_err, verifier_opts, wire_err};
 use crate::generated::program as fb;
 use crate::wire::{ast, boundary, chiplet, config, expander, fixed_column, permutation, trace};
 
@@ -160,18 +160,11 @@ pub fn deserialize_bundle<F: TowerField>(bytes: &[u8]) -> Result<DeserializedBun
     let mut interner = Interner::new();
 
     let opts = verifier_opts(bytes.len());
-    let bundle = flatbuffers::root_with_opts::<fb::ProgramBundle>(&opts, bytes).map_err(|_| {
-        Error::Protocol {
-            protocol: "wire",
-            message: "invalid FlatBuffer",
-        }
-    })?;
+    let bundle = flatbuffers::root_with_opts::<fb::ProgramBundle>(&opts, bytes)
+        .map_err(|err| verifier_err(err, "invalid FlatBuffer"))?;
 
     if bundle.version() != WIRE_FORMAT_VERSION {
-        return Err(Error::Protocol {
-            protocol: "wire",
-            message: "wire format version mismatch",
-        });
+        return Err(wire_err("wire format version mismatch"));
     }
 
     let name = String::from(
@@ -220,7 +213,9 @@ pub fn deserialize_bundle<F: TowerField>(bytes: &[u8]) -> Result<DeserializedBun
 
     let virtual_expander = bundle
         .virtual_expander()
-        .map(|e| expander::deserialize_expander(e))
+        .map(|e| {
+            expander::deserialize_expander(e, column_layout.len(), virtual_column_layout.len())
+        })
         .transpose()?;
 
     let chiplet_defs = match bundle.chiplet_defs() {
@@ -256,7 +251,9 @@ pub fn deserialize_bundle<F: TowerField>(bytes: &[u8]) -> Result<DeserializedBun
         None => Vec::new(),
     };
 
-    let num_rows = bundle.num_rows() as usize;
+    let num_rows =
+        usize::try_from(bundle.num_rows()).map_err(|_| wire_err("num_rows exceeds usize"))?;
+
     if num_rows == 0 || !num_rows.is_power_of_two() {
         return Err(wire_err("num_rows must be a non-zero power of two"));
     }
@@ -407,6 +404,7 @@ where
 mod tests {
     use super::*;
     use crate::wire::{APPARENT_SIZE_FACTOR, MAX_LABEL_LEN, MAX_TOTAL_LEAKED};
+    use hekate_core::errors::Error;
     use hekate_core::trace::TraceBuilder;
     use hekate_math::Block128;
     use hekate_program::constraint::builder::ConstraintSystem;
@@ -485,6 +483,50 @@ mod tests {
     fn distinct_labels(ids: core::ops::Range<usize>) -> Vec<&'static str> {
         ids.map(|i| -> &'static str { format!("{i:0>MAX_LABEL_LEN$}").leak() })
             .collect()
+    }
+
+    fn bundle_with_expander(
+        layout: &[fb::ColumnType],
+        virtual_layout: &[fb::ColumnType],
+        entries: &[fb::ExpansionEntryArgs],
+    ) -> Vec<u8> {
+        let mut fbb = FlatBufferBuilder::new();
+
+        let name = fbb.create_string("expander");
+        let column_layout = fbb.create_vector(layout);
+        let virtual_column_layout = fbb.create_vector(virtual_layout);
+        let constraint_ast = ast::serialize_ast(&mut fbb, &labelled_ast(&[]));
+
+        let entry_offsets: Vec<_> = entries
+            .iter()
+            .map(|entry| fb::ExpansionEntry::create(&mut fbb, entry))
+            .collect();
+
+        let entries = fbb.create_vector(&entry_offsets);
+
+        let virtual_expander = fb::VirtualExpander::create(
+            &mut fbb,
+            &fb::VirtualExpanderArgs {
+                entries: Some(entries),
+            },
+        );
+
+        let bundle = fb::ProgramBundle::create(
+            &mut fbb,
+            &fb::ProgramBundleArgs {
+                version: WIRE_FORMAT_VERSION,
+                name: Some(name),
+                column_layout: Some(column_layout),
+                virtual_column_layout: Some(virtual_column_layout),
+                virtual_expander: Some(virtual_expander),
+                constraint_ast: Some(constraint_ast),
+                ..Default::default()
+            },
+        );
+
+        fbb.finish(bundle, None);
+
+        fbb.finished_data().to_vec()
     }
 
     #[test]
@@ -600,7 +642,238 @@ mod tests {
             deserialize_bundle::<Block128>(bytes).err(),
             Some(Error::Protocol {
                 protocol: "wire",
-                message: "invalid FlatBuffer",
+                message: "FlatBuffer exceeds the apparent size limit",
+            })
+        );
+    }
+
+    #[test]
+    fn expander_entry_past_layout_rejected() {
+        // one past the layout is enough, and u32::MAX would
+        // ask for 256 GiB on the day the check is lost
+        let bytes = bundle_with_expander(
+            &[fb::ColumnType::B64],
+            &[fb::ColumnType::Bit; 64],
+            &[fb::ExpansionEntryArgs {
+                kind: fb::ExpansionKind::ExpandBits,
+                count: 2,
+                storage: fb::ColumnType::B64,
+                phy_col_start: 0,
+            }],
+        );
+
+        assert_eq!(
+            deserialize_bundle::<Block128>(&bytes).err(),
+            Some(Error::Protocol {
+                protocol: "wire",
+                message: "expander entry exceeds the column layout",
+            })
+        );
+    }
+
+    #[test]
+    fn reuse_past_virtual_layout_rejected() {
+        let bytes = bundle_with_expander(
+            &[fb::ColumnType::B64],
+            &[fb::ColumnType::Bit; 64],
+            &[
+                fb::ExpansionEntryArgs {
+                    kind: fb::ExpansionKind::ExpandBits,
+                    count: 1,
+                    storage: fb::ColumnType::B64,
+                    phy_col_start: 0,
+                },
+                fb::ExpansionEntryArgs {
+                    kind: fb::ExpansionKind::ReusePassThrough,
+                    count: 1,
+                    storage: fb::ColumnType::B64,
+                    phy_col_start: 0,
+                },
+            ],
+        );
+
+        assert_eq!(
+            deserialize_bundle::<Block128>(&bytes).err(),
+            Some(Error::Protocol {
+                protocol: "wire",
+                message: "expander exceeds the virtual column layout",
+            })
+        );
+    }
+
+    #[test]
+    fn expand_past_virtual_layout_rejected() {
+        // one B64 column expands to 64 bits, one past the 63 declared
+        let bytes = bundle_with_expander(
+            &[fb::ColumnType::B64],
+            &[fb::ColumnType::Bit; 63],
+            &[fb::ExpansionEntryArgs {
+                kind: fb::ExpansionKind::ExpandBits,
+                count: 1,
+                storage: fb::ColumnType::B64,
+                phy_col_start: 0,
+            }],
+        );
+
+        assert_eq!(
+            deserialize_bundle::<Block128>(&bytes).err(),
+            Some(Error::Protocol {
+                protocol: "wire",
+                message: "expander exceeds the virtual column layout",
+            })
+        );
+    }
+
+    #[test]
+    fn reuse_expand_past_virtual_layout_rejected() {
+        // 1 column passed through and its 64 bits make 65, past the 64
+        // declared; by the B8 the reuse entry states they would make 9
+        let bytes = bundle_with_expander(
+            &[fb::ColumnType::B64],
+            &[fb::ColumnType::Bit; 64],
+            &[
+                fb::ExpansionEntryArgs {
+                    kind: fb::ExpansionKind::PassThrough,
+                    count: 1,
+                    storage: fb::ColumnType::B64,
+                    phy_col_start: 0,
+                },
+                fb::ExpansionEntryArgs {
+                    kind: fb::ExpansionKind::ReuseExpandBits,
+                    count: 1,
+                    storage: fb::ColumnType::B8,
+                    phy_col_start: 0,
+                },
+            ],
+        );
+
+        assert_eq!(
+            deserialize_bundle::<Block128>(&bytes).err(),
+            Some(Error::Protocol {
+                protocol: "wire",
+                message: "expander exceeds the virtual column layout",
+            })
+        );
+    }
+
+    #[test]
+    fn unknown_expansion_kind_rejected() {
+        // count 2 runs past the 1 column declared, which the bounds
+        // would report if they ran ahead of the kind
+        let bytes = bundle_with_expander(
+            &[fb::ColumnType::B64],
+            &[fb::ColumnType::Bit; 64],
+            &[fb::ExpansionEntryArgs {
+                kind: fb::ExpansionKind(fb::ExpansionKind::ENUM_MAX + 1),
+                count: 2,
+                storage: fb::ColumnType::B64,
+                phy_col_start: 0,
+            }],
+        );
+
+        assert_eq!(
+            deserialize_bundle::<Block128>(&bytes).err(),
+            Some(Error::Protocol {
+                protocol: "wire",
+                message: "unknown ExpansionKind",
+            })
+        );
+    }
+
+    #[test]
+    fn reuse_past_layout_rejected() {
+        // the view of columns 1 and 2 ends one past the 2 declared; with the
+        // 2 passed through it makes the 4 virtual columns stated
+        let bytes = bundle_with_expander(
+            &[fb::ColumnType::B64; 2],
+            &[fb::ColumnType::B64; 4],
+            &[
+                fb::ExpansionEntryArgs {
+                    kind: fb::ExpansionKind::PassThrough,
+                    count: 2,
+                    storage: fb::ColumnType::B64,
+                    phy_col_start: 0,
+                },
+                fb::ExpansionEntryArgs {
+                    kind: fb::ExpansionKind::ReusePassThrough,
+                    count: 2,
+                    storage: fb::ColumnType::B64,
+                    phy_col_start: 1,
+                },
+            ],
+        );
+
+        assert_eq!(
+            deserialize_bundle::<Block128>(&bytes).err(),
+            Some(Error::Protocol {
+                protocol: "wire",
+                message: "expander entry exceeds the column layout",
+            })
+        );
+    }
+
+    #[test]
+    fn chiplet_expander_entry_past_layout_rejected() {
+        let mut fbb = FlatBufferBuilder::new();
+
+        let name = fbb.create_string("expander");
+        let column_layout = fbb.create_vector(&[fb::ColumnType::B64]);
+        let virtual_column_layout = fbb.create_vector(&[fb::ColumnType::Bit; 64]);
+        let constraint_ast = ast::serialize_ast(&mut fbb, &labelled_ast(&[]));
+
+        let entry = fb::ExpansionEntry::create(
+            &mut fbb,
+            &fb::ExpansionEntryArgs {
+                kind: fb::ExpansionKind::ExpandBits,
+                count: 2,
+                storage: fb::ColumnType::B64,
+                phy_col_start: 0,
+            },
+        );
+
+        let entries = fbb.create_vector(&[entry]);
+        let virtual_expander = fb::VirtualExpander::create(
+            &mut fbb,
+            &fb::VirtualExpanderArgs {
+                entries: Some(entries),
+            },
+        );
+
+        let chiplet = fb::ChipletDef::create(
+            &mut fbb,
+            &fb::ChipletDefArgs {
+                name: Some(name),
+                column_layout: Some(column_layout),
+                virtual_column_layout: Some(virtual_column_layout),
+                virtual_expander: Some(virtual_expander),
+                constraint_ast: Some(constraint_ast),
+                ..Default::default()
+            },
+        );
+
+        let chiplet_defs = fbb.create_vector(&[chiplet]);
+        let main_layout = fbb.create_vector::<fb::ColumnType>(&[]);
+        let main_ast = ast::serialize_ast(&mut fbb, &labelled_ast(&[]));
+
+        let bundle = fb::ProgramBundle::create(
+            &mut fbb,
+            &fb::ProgramBundleArgs {
+                version: WIRE_FORMAT_VERSION,
+                name: Some(name),
+                virtual_column_layout: Some(main_layout),
+                constraint_ast: Some(main_ast),
+                chiplet_defs: Some(chiplet_defs),
+                ..Default::default()
+            },
+        );
+
+        fbb.finish(bundle, None);
+
+        assert_eq!(
+            deserialize_bundle::<Block128>(fbb.finished_data()).err(),
+            Some(Error::Protocol {
+                protocol: "wire",
+                message: "expander entry exceeds the column layout",
             })
         );
     }
