@@ -106,7 +106,7 @@ modulus, on every row:
 
 ```rust
 use hekate_core::errors;
-use hekate_gadgets::atoms::int_arith::range_check;
+use hekate_gadgets::atoms::int_arith::{RangeCheck, range_check};
 use hekate_math::Block256;
 use hekate_program::circuit::{Circuit, CircuitProgram, Col};
 use hekate_program::define_columns;
@@ -137,13 +137,16 @@ fn below_q(rows: usize) -> errors::Result<CircuitProgram<F>> {
     };
 
     let value = bits(Coefficients::VALUE, 12);
+    let borrow = bits(Coefficients::BORROW, 11);
 
     // value < q on every row
-    range_check(cs, &value, &bits(Coefficients::BORROW, 11), &[Q]);
+    range_check(cs, &RangeCheck::new(&value, &borrow, &[Q])?);
 
     cx.compile()
 }
 ```
+
+`RangeCheck::new` accepts `n` value bits with `n - 1` borrows under a nonzero bound and rejects any other shape.
 
 `range_check` subtracts the value from q − 1 bit by bit and pins the last borrow to zero, which holds
 exactly when the value is below q. The value's bits fix every borrow bit, and the trace fills `BORROW`
