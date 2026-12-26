@@ -38,6 +38,11 @@ def bitPacking (c : ℕ → R) (word : R) (bits : List R) : R := word + packed c
 
 end Transcription
 
+/-- `hekate_gadgets::atoms::int_arith::BitPacking::new`,
+the check that the word takes 64 bits at most. -/
+structure BitPackingShape {R : Type*} (bits : List R) : Prop where
+  width : bits.length ≤ 64
+
 theorem toNat_bit_mul_pow {b : GF256} (hb : IsBit b) {k : ℕ} (hk : k < 256) :
     toNat (b * (Coords.ofNat (2 ^ k) : GF256)) = 2 ^ k * toNat b := by
   have hpow : 2 ^ k < 2 ^ Coords.width GF256 := Nat.pow_lt_pow_right (by norm_num) hk
@@ -69,8 +74,9 @@ theorem toNat_packed :
 /-- On bits, a vanishing `bit_packing` root gives the word the value
 of its bits, at the widths of at most 64 bits the code accepts. -/
 theorem bitPacking_toNat {word : GF256} {bits : List GF256} (hb : ∀ x ∈ bits, IsBit x)
-    (hlen : bits.length ≤ 64) (hroot : bitPacking Coords.ofNat word bits = 0) :
+    (hshape : BitPackingShape bits) (hroot : bitPacking Coords.ofNat word bits = 0) :
     toNat word = value bits := by
+  have hlen := hshape.width
   rw [eq_of_add_eq_zero hroot, toNat_packed hb (by omega), pow_zero, one_mul]
 
 end HekateGadgets.IntArith

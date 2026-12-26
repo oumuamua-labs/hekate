@@ -64,6 +64,13 @@ abbrev subBorrowChain : List R → List R → List R → List R → List R := ch
 
 end Transcription
 
+/-- `hekate_gadgets::atoms::int_arith::Chain::new`, the check that the second
+operand, the result and the carries are each as wide as the first operand. -/
+structure ChainShape {R : Type*} (a b r c : List R) : Prop where
+  operand : b.length = a.length
+  result : r.length = a.length
+  carries : c.length = a.length
+
 /-- `x` holds 0 or 1. -/
 def IsBit (x : GF256) : Prop := x = 0 ∨ x = 1
 
@@ -158,25 +165,24 @@ theorem sub_step {a b r w : GF256} {win : Option GF256} (ha : IsBit a) (hb : IsB
 /-- On operands of bits, vanishing addition roots make every result and carry
 cell hold 0 or 1 and force `a + b + c_in = r + 2ⁿ·c_out` over `n` positions. -/
 theorem chain_add :
-    ∀ {cin : Option GF256} {a b r c : List GF256}, InBit cin →
-      b.length = a.length → r.length = a.length → c.length = a.length →
+    ∀ {cin : Option GF256} {a b r c : List GF256}, InBit cin → ChainShape a b r c →
       (∀ x ∈ a, IsBit x) → (∀ x ∈ b, IsBit x) → (∀ x ∈ chain false cin a b r c, x = 0) →
       (∀ x ∈ r, IsBit x) ∧ (∀ x ∈ c, IsBit x) ∧
         value a + value b + inVal cin = value r + 2 ^ a.length * inVal (lastCarry cin c)
-  | cin, [], b, r, c, _, hb, hr, hc, _, _, _ => by
+  | cin, [], b, r, c, _, ⟨hb, hr, hc⟩, _, _, _ => by
     rw [List.length_nil, List.length_eq_zero_iff] at hb hr hc
     subst hb hr hc
     simp [value, lastCarry]
-  | cin, a :: as, [], _, _, _, hb, _, _, _, _, _ => by simp at hb
-  | cin, a :: as, _, [], _, _, _, hr, _, _, _, _ => by simp at hr
-  | cin, a :: as, _, _, [], _, _, _, hc, _, _, _ => by simp at hc
-  | cin, a :: as, b :: bs, r :: rs, c :: cs, hin, hb, hr, hc, ha, hbits, hroots => by
+  | cin, a :: as, [], _, _, _, ⟨hb, _, _⟩, _, _, _ => by simp at hb
+  | cin, a :: as, _, [], _, _, ⟨_, hr, _⟩, _, _, _ => by simp at hr
+  | cin, a :: as, _, _, [], _, ⟨_, _, hc⟩, _, _, _ => by simp at hc
+  | cin, a :: as, b :: bs, r :: rs, c :: cs, hin, ⟨hb, hr, hc⟩, ha, hbits, hroots => by
     simp only [List.length_cons, Nat.add_right_cancel_iff] at hb hr hc
     simp only [chain, Bool.false_eq_true, ↓reduceIte, List.mem_cons, forall_eq_or_imp] at hroots
     obtain ⟨hsum, hcarry, hroots'⟩ := hroots
     obtain ⟨hrb, hcb, hstep⟩ :=
       add_step (ha a List.mem_cons_self) (hbits b List.mem_cons_self) hin hsum hcarry
-    obtain ⟨hrs, hcs, hrest⟩ := chain_add (cin := some c) hcb hb hr hc
+    obtain ⟨hrs, hcs, hrest⟩ := chain_add (cin := some c) hcb ⟨hb, hr, hc⟩
       (fun x hx => ha x (List.mem_cons_of_mem a hx))
       (fun x hx => hbits x (List.mem_cons_of_mem b hx)) hroots'
     refine ⟨?_, ?_, ?_⟩
@@ -196,25 +202,24 @@ theorem chain_add :
 /-- On operands of bits, vanishing subtraction roots make every difference and borrow
 cell hold 0 or 1 and force `a + 2ⁿ·w_out = r + b + w_in` over `n` positions. -/
 theorem chain_sub :
-    ∀ {win : Option GF256} {a b r w : List GF256}, InBit win →
-      b.length = a.length → r.length = a.length → w.length = a.length →
+    ∀ {win : Option GF256} {a b r w : List GF256}, InBit win → ChainShape a b r w →
       (∀ x ∈ a, IsBit x) → (∀ x ∈ b, IsBit x) → (∀ x ∈ chain true win a b r w, x = 0) →
       (∀ x ∈ r, IsBit x) ∧ (∀ x ∈ w, IsBit x) ∧
         value a + 2 ^ a.length * inVal (lastCarry win w) = value r + value b + inVal win
-  | win, [], b, r, w, _, hb, hr, hw, _, _, _ => by
+  | win, [], b, r, w, _, ⟨hb, hr, hw⟩, _, _, _ => by
     rw [List.length_nil, List.length_eq_zero_iff] at hb hr hw
     subst hb hr hw
     simp [value, lastCarry]
-  | win, a :: as, [], _, _, _, hb, _, _, _, _, _ => by simp at hb
-  | win, a :: as, _, [], _, _, _, hr, _, _, _, _ => by simp at hr
-  | win, a :: as, _, _, [], _, _, _, hw, _, _, _ => by simp at hw
-  | win, a :: as, b :: bs, r :: rs, w :: ws, hin, hb, hr, hw, ha, hbits, hroots => by
+  | win, a :: as, [], _, _, _, ⟨hb, _, _⟩, _, _, _ => by simp at hb
+  | win, a :: as, _, [], _, _, ⟨_, hr, _⟩, _, _, _ => by simp at hr
+  | win, a :: as, _, _, [], _, ⟨_, _, hw⟩, _, _, _ => by simp at hw
+  | win, a :: as, b :: bs, r :: rs, w :: ws, hin, ⟨hb, hr, hw⟩, ha, hbits, hroots => by
     simp only [List.length_cons, Nat.add_right_cancel_iff] at hb hr hw
     simp only [chain, ↓reduceIte, List.mem_cons, forall_eq_or_imp] at hroots
     obtain ⟨hsum, hborrow, hroots'⟩ := hroots
     obtain ⟨hrb, hwb, hstep⟩ :=
       sub_step (ha a List.mem_cons_self) (hbits b List.mem_cons_self) hin hsum hborrow
-    obtain ⟨hrs, hws, hrest⟩ := chain_sub (win := some w) hwb hb hr hw
+    obtain ⟨hrs, hws, hrest⟩ := chain_sub (win := some w) hwb ⟨hb, hr, hw⟩
       (fun x hx => ha x (List.mem_cons_of_mem a hx))
       (fun x hx => hbits x (List.mem_cons_of_mem b hx)) hroots'
     refine ⟨?_, ?_, ?_⟩
