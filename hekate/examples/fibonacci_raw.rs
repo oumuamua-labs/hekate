@@ -12,7 +12,7 @@ use hekate::math::{Block32, Block256, TowerField};
 use hekate_core::errors;
 use hekate_core::trace::{Trace, TraceBuilder};
 use hekate_crypto::transcript::Transcript;
-use hekate_gadgets::atoms::int_arith::add_carry_chain;
+use hekate_gadgets::atoms::int_arith::{Chain, add_carry_chain};
 use hekate_program::circuit::{Circuit, CircuitProgram};
 use hekate_program::define_columns;
 use hekate_program::{FixedShape, ProgramInstance, ProgramWitness};
@@ -75,7 +75,7 @@ fn build_program(num_rows: usize) -> errors::Result<CircuitProgram<F>> {
     let sum_bits: Vec<_> = words.bits(2).iter().map(|c| cs.col(c.index())).collect();
     let carry_v: Vec<_> = words.bits(3).iter().map(|c| cs.col(c.index())).collect();
 
-    add_carry_chain(cs, &a_bits, &b_bits, &sum_bits, &carry_v);
+    add_carry_chain(cs, &Chain::new(&a_bits, &b_bits, &sum_bits, &carry_v)?);
 
     let q_cell = cs.col(q.index());
     let b_packed = cs.col(b_packed_col.index());

@@ -755,7 +755,7 @@ where
 
         buses(&mut cx, &layout)?;
 
-        air::constrain(cx.cs(), &layout);
+        air::constrain(cx.cs(), &layout)?;
 
         let program = cx.compile()?;
 

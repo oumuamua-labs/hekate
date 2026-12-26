@@ -233,7 +233,7 @@ where
             ),
         );
 
-        air::constrain(cx.cs(), &params, &layout);
+        air::constrain(cx.cs(), &params, &layout)?;
 
         let program = cx.compile()?;
 

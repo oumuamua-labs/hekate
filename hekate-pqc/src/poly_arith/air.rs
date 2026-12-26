@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use hekate_gadgets::atoms::int_arith::mod_add;
+use hekate_core::errors;
+use hekate_gadgets::atoms::int_arith::{ModAdd, mod_add};
 use hekate_math::TowerField;
 use hekate_program::circuit::Col;
 use hekate_program::constraint::builder::ConstraintSystem;
@@ -10,8 +11,13 @@ use hekate_program::constraint::builder::ConstraintSystem;
 use super::layout::PolyArithLayout;
 use crate::gadgets::{ModAddExprs, bits, packed};
 
-pub(crate) fn constrain<F: TowerField>(cs: &ConstraintSystem<F>, q: u32, ly: &PolyArithLayout) {
+pub(crate) fn constrain<F: TowerField>(
+    cs: &ConstraintSystem<F>,
+    q: u32,
+    ly: &PolyArithLayout,
+) -> errors::Result<()> {
     let bw = ly.bit_width;
+
     let col = |c: Col| cs.col(c.index());
 
     let a0 = bits(cs, ly.a0, bw);
@@ -22,11 +28,11 @@ pub(crate) fn constrain<F: TowerField>(cs: &ConstraintSystem<F>, q: u32, ly: &Po
     let in1 = bits(cs, ly.in1, bw);
     let gamma = bits(cs, ly.gamma, bw);
 
-    let t00 = ly.t00.constrain(cs, &a0, &b0, q);
-    let t11 = ly.t11.constrain(cs, &a1, &b1, q);
-    let g = ly.g.constrain(cs, &t11, &gamma, q);
-    let t01 = ly.t01.constrain(cs, &a0, &b1, q);
-    let t10 = ly.t10.constrain(cs, &a1, &b0, q);
+    let t00 = ly.t00.constrain(cs, &a0, &b0, q)?;
+    let t11 = ly.t11.constrain(cs, &a1, &b1, q)?;
+    let g = ly.g.constrain(cs, &t11, &gamma, q)?;
+    let t01 = ly.t01.constrain(cs, &a0, &b1, q)?;
+    let t10 = ly.t10.constrain(cs, &a1, &b0, q)?;
 
     let u0 = bits(cs, ly.u0, bw);
     let out0 = bits(cs, ly.out0, bw);
@@ -38,10 +44,22 @@ pub(crate) fn constrain<F: TowerField>(cs: &ConstraintSystem<F>, q: u32, ly: &Po
     let u1_add = ModAddExprs::new(cs, &ly.u1_add, &ly.add);
     let out1_add = ModAddExprs::new(cs, &ly.out1_add, &ly.add);
 
-    mod_add(cs, &in0, &t00, &u0, &u0_add.witness(), &ly.add);
-    mod_add(cs, &u0, &g, &out0, &out0_add.witness(), &ly.add);
-    mod_add(cs, &in1, &t01, &u1, &u1_add.witness(), &ly.add);
-    mod_add(cs, &u1, &t10, &out1, &out1_add.witness(), &ly.add);
+    mod_add(
+        cs,
+        &ModAdd::new(&in0, &t00, &u0, &u0_add.witness(), &ly.add)?,
+    );
+    mod_add(
+        cs,
+        &ModAdd::new(&u0, &g, &out0, &out0_add.witness(), &ly.add)?,
+    );
+    mod_add(
+        cs,
+        &ModAdd::new(&in1, &t01, &u1, &u1_add.witness(), &ly.add)?,
+    );
+    mod_add(
+        cs,
+        &ModAdd::new(&u1, &t10, &out1, &out1_add.witness(), &ly.add)?,
+    );
 
     for (value, word) in [
         (&a0, ly.v_a0),
@@ -113,4 +131,6 @@ pub(crate) fn constrain<F: TowerField>(cs: &ConstraintSystem<F>, q: u32, ly: &Po
     for k in ly.num_bits..ly.num_packed * 32 {
         cs.constrain(cs.col(k));
     }
+
+    Ok(())
 }
