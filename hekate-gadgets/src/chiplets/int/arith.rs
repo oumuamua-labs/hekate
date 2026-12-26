@@ -391,10 +391,12 @@ impl<F: TowerField> Air<F> for IntArithmeticChiplet {
                 + cs.scale(F::from(5u128), s_lt),
         );
 
-        int_arith::bit_packing(&cs, val_a, &a);
-        int_arith::bit_packing(&cs, val_b, &b);
-        int_arith::bit_packing(&cs, val_res, &r);
-        int_arith::bit_packing(&cs, carry_packed, &w);
+        for (word, bits) in [(val_a, &a), (val_b, &b), (val_res, &r), (carry_packed, &w)] {
+            let packing = int_arith::BitPacking::new(word, bits)
+                .expect("layout holds 32 or 64 bits per word");
+
+            int_arith::bit_packing(&cs, &packing);
+        }
 
         let s_chain = s_add + s_sub;
         let s_borrow = s_sub + s_lt;
