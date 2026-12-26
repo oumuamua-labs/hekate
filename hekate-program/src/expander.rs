@@ -38,31 +38,36 @@ use hekate_math::{Bit, Block8, Block16, Block32, Block64, Flat, HardwareField, T
 use crate::fold_pool::UnitWeights;
 use crate::linearized::{LinearMap, MAX_BYTES, width_error};
 
+/// Planes of the ring blind, the uniform column that
+/// blinded tables add once they read some column as bits.
 pub const RING_BLIND_BITS: usize = 128;
+
+/// Degree of the eval sumcheck's round polynomials.
 pub const EVAL_SUMCHECK_DEGREE: usize = 2;
 
 /// Bits of a code symbol: the width a unit packs into.
 const BITS: usize = 128;
 
-/// Serializable expansion step descriptor.
+/// One packing entry, its physical columns and how constraints read them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpansionEntry {
-    ExpandBits {
-        count: usize,
-        storage: ColumnType,
-    },
-    PassThrough {
-        count: usize,
-        storage: ColumnType,
-    },
-    ControlBits {
-        count: usize,
-    },
+    /// The next `count` `storage` columns, each read as its tower bits.
+    ExpandBits { count: usize, storage: ColumnType },
+
+    /// The next `count` `storage` columns, each read whole.
+    PassThrough { count: usize, storage: ColumnType },
+
+    /// The next `count` `Bit` columns, each read whole.
+    ControlBits { count: usize },
+
+    /// `count` earlier `storage` columns from `phy_col_start`, read whole again.
     ReusePassThrough {
         phy_col_start: usize,
         count: usize,
         storage: ColumnType,
     },
+
+    /// `count` earlier `storage` columns from `phy_col_start`, read as bits again.
     ReuseExpandBits {
         phy_col_start: usize,
         count: usize,
@@ -73,16 +78,13 @@ pub enum ExpansionEntry {
 /// Physical-to-virtual column mapping rule.
 #[derive(Clone, Copy, Debug)]
 enum EntryKind {
-    /// N physical columns to N ×
-    /// bit_width virtual Bit columns.
+    /// N physical columns to N × bit_width virtual Bit columns.
     ExpandBits { count: usize, storage: ColumnType },
 
-    /// N physical columns to N virtual
-    /// columns of the same type.
+    /// N physical columns to N virtual columns of the same type.
     PassThrough { count: usize, storage: ColumnType },
 
-    /// N physical Bit columns
-    /// to N virtual Bit columns.
+    /// N physical Bit columns to N virtual Bit columns.
     ControlBits { count: usize },
 }
 
@@ -121,20 +123,33 @@ struct CompiledEntry {
     reuse: bool,
 }
 
-/// Ties whole unit `unit` to `width` planes of ring unit
+/// Binding of whole unit `unit` to `width` planes of ring unit
 /// `ring` from `first` on: `c = Σ_v π_v c[first + v]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlaneBinding {
+    /// Unit of the whole read.
     pub unit: usize,
+
+    /// Unit holding the column's planes.
     pub ring: usize,
+
+    /// Position of the first plane among the claims of `ring`.
     pub first: usize,
+
+    /// Count of planes bound, the column's width in bits.
     pub width: usize,
 }
 
+/// Plane binding in claim indices, as the outer statement reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClaimBinding {
+    /// Claim of the whole read.
     pub whole: usize,
+
+    /// Claim of the first plane, the rest following in order.
     pub first: usize,
+
+    /// Count of plane claims.
     pub width: usize,
 }
 
@@ -143,7 +158,10 @@ pub struct ClaimBinding {
 /// width. A unit over GF(2^128) is one whole column.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unit {
+    /// Field `K` of the unit, named by its column type.
     pub field: ColumnType,
+
+    /// Indices of the claims the unit packs, lowest bit position first.
     pub claims: Vec<usize>,
 
     /// Marks a unit that also ships
@@ -191,10 +209,8 @@ impl ColumnRead {
     }
 }
 
-/// Declarative physical->virtual column expander for chiplets.
-///
-/// Built once per chiplet, generates `virtual_layout()`, `parse_row()`,
-/// and `expand_variants()` from the same packing specification.
+/// Packing of one table, mapping the physical columns it commits,
+/// entry by entry, to the virtual columns its constraints read.
 #[derive(Clone, Debug)]
 pub struct VirtualExpander {
     entries: Vec<CompiledEntry>,
@@ -207,6 +223,7 @@ pub struct VirtualExpander {
 }
 
 impl VirtualExpander {
+    /// Starts the packing with no entries.
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
@@ -219,8 +236,7 @@ impl VirtualExpander {
         }
     }
 
-    /// Finalize the builder. Returns `Err` if any
-    /// builder step recorded a validation error.
+    /// Finishes the packing, failing with the first error its calls recorded.
     pub fn build(self) -> Result<Self, Error> {
         match self.error {
             Some(e) => Err(e),
@@ -228,8 +244,8 @@ impl VirtualExpander {
         }
     }
 
-    /// N physical columns of `storage` type
-    /// to N × bit_width virtual Bit columns.
+    /// Adds `count` physical `storage` columns (`B8` to `B64`) read as tower bits.
+    /// Each gives one virtual `Bit` column per bit, lowest bit first.
     pub fn expand_bits(mut self, count: usize, storage: ColumnType) -> Self {
         if self.error.is_some() {
             return self;
@@ -266,8 +282,7 @@ impl VirtualExpander {
         self
     }
 
-    /// N physical columns pass through
-    /// 1:1 as virtual columns.
+    /// Adds `count` physical `storage` columns that constraints read whole.
     pub fn pass_through(mut self, count: usize, storage: ColumnType) -> Self {
         if self.error.is_some() {
             return self;
@@ -294,7 +309,7 @@ impl VirtualExpander {
         self
     }
 
-    /// N physical Bit columns pass through 1:1.
+    /// Adds `count` physical `Bit` columns that constraints read whole.
     pub fn control_bits(mut self, count: usize) -> Self {
         if self.error.is_some() {
             return self;
@@ -321,9 +336,8 @@ impl VirtualExpander {
         self
     }
 
-    /// Emit pass-through for columns already
-    /// declared by a prior fresh entry.
-    /// Does not advance the physical cursor.
+    /// Lets constraints read `count` columns from `phy_col_start` whole without
+    /// committing them again, refusing columns that no single entry added.
     pub fn reuse_pass_through(mut self, phy_col_start: usize, count: usize) -> Self {
         if self.error.is_some() {
             return self;
@@ -364,9 +378,8 @@ impl VirtualExpander {
         self
     }
 
-    /// Emit bit-expansion for columns already
-    /// declared by a prior fresh entry.
-    /// Does not advance the physical cursor.
+    /// Lets constraints read `count` columns from `phy_col_start` as tower bits
+    /// without committing them again, bit order and types as in `expand_bits`.
     pub fn reuse_expand_bits(mut self, phy_col_start: usize, count: usize) -> Self {
         if self.error.is_some() {
             return self;
@@ -418,9 +431,7 @@ impl VirtualExpander {
         self
     }
 
-    /// Append another expander's entries after this
-    /// one's, shifting its physical references onto
-    /// this expander's coordinate space.
+    /// Appends the entries of `other`, its columns numbered after this one's.
     pub fn append(mut self, other: &VirtualExpander) -> Self {
         if self.error.is_some() {
             return self;
@@ -454,21 +465,25 @@ impl VirtualExpander {
         self
     }
 
+    /// Counts the virtual columns that constraints read.
     #[inline]
     pub fn num_virtual_columns(&self) -> usize {
         self.num_virtual
     }
 
+    /// Counts the physical columns that the table commits.
     #[inline]
     pub fn num_physical_columns(&self) -> usize {
         self.num_physical
     }
 
+    /// Gives the byte length of one physical row.
     #[inline]
     pub fn physical_row_bytes(&self) -> usize {
         self.physical_row_bytes
     }
 
+    /// Lists the type of each virtual column, in order.
     #[inline]
     pub fn virtual_layout(&self) -> &[ColumnType] {
         &self.virtual_layout
@@ -481,9 +496,7 @@ impl VirtualExpander {
         unit_ops(layout, Some(&self.expansion_entries()), |_| {})
     }
 
-    /// Verifier-side:
-    /// parse committed physical row bytes
-    /// into virtual field elements.
+    /// Parses one physical row's bytes into its virtual row, appended to `res`.
     pub fn parse_row<F: TraceCompatibleField>(
         &self,
         bytes: &[u8],
@@ -531,9 +544,8 @@ impl VirtualExpander {
         Ok(())
     }
 
-    /// Prover-side:
-    /// expand physical `ColumnTrace`
-    /// into virtual `PolyVariant`s.
+    /// Builds one borrowed `PolyVariant` per virtual column over `trace`,
+    /// the expander's physical columns starting at `phy_start_idx`.
     pub fn expand_variants<'a, F, T: Trace + ?Sized>(
         &self,
         trace: &'a T,
@@ -592,7 +604,7 @@ impl VirtualExpander {
         Ok(variants)
     }
 
-    /// Wire-format serialization descriptor.
+    /// Lists the entries in order, as the wire format and `program_id` read them.
     pub fn expansion_entries(&self) -> Vec<ExpansionEntry> {
         self.entries
             .iter()
@@ -692,20 +704,34 @@ impl Default for VirtualExpander {
 /// physical columns, ascending, then its rank clock columns.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FixedBlocks {
+    /// Indices of the pinned physical columns, strictly ascending.
     pub columns: Vec<usize>,
+
+    /// Count of rank clock columns.
     pub clocks: usize,
 }
 
-/// Maps the claimed virtual evals and the committed columns onto
+/// Map of the claimed virtual evals and the committed columns onto
 /// units: a bit-expanded column's planes join a GF(2) unit, and
 /// a column read only whole joins a unit over its own field.
 #[derive(Clone)]
 pub struct RingSwitchPlan {
+    /// Length of `units`.
     pub num_units: usize,
+
+    /// Units, data first, then blinds, rank clocks, `h` and its blinds.
     pub units: Vec<Unit>,
+
+    /// Code field type of each physical column, the blinds last.
     pub phys_rs: Vec<ColumnType>,
+
+    /// Count of blind columns, the ring blind included.
     pub blind_cols: usize,
+
+    /// Count of committed `h` planes.
     pub h_cols: usize,
+
+    /// Count of blinds in the helper polynomial.
     pub h_blinds: usize,
 
     layout: Vec<ColumnType>,
@@ -725,6 +751,7 @@ pub struct RingSwitchPlan {
 }
 
 impl RingSwitchPlan {
+    /// Builds the plan that keeps each physical column in its own trace block.
     pub fn new(
         layout: &[ColumnType],
         entries: Option<&[ExpansionEntry]>,
@@ -737,8 +764,8 @@ impl RingSwitchPlan {
         Self::build(layout, entries, num_blind, num_h, next_read, false, fixed)
     }
 
-    /// [`Self::new`] with `fixed` moved to the table's fixed polynomial;
-    /// errs on a column outside the layout or out of ascending order.
+    /// Builds the plan with `fixed` moved to the table's fixed polynomial,
+    /// refusing columns outside the layout or out of ascending order.
     pub fn with_fixed(
         layout: &[ColumnType],
         entries: Option<&[ExpansionEntry]>,
@@ -772,22 +799,27 @@ impl RingSwitchPlan {
         )
     }
 
+    /// Tests whether any unit's field is narrower than GF(2^128).
     pub fn has_subfield_units(&self) -> bool {
         self.units.iter().any(|u| u.field != ColumnType::B128)
     }
 
+    /// Tests whether any column is read as bits.
     pub fn expands_bits(&self) -> bool {
         self.expands
     }
 
+    /// Tests whether the plan carries the ring blind column.
     pub fn has_ring_blind(&self) -> bool {
         self.blind_cols > self.num_blind
     }
 
+    /// Counts the blind columns read whole, the ring blind left out.
     pub fn whole_blinds(&self) -> usize {
         self.num_blind
     }
 
+    /// Counts the current-row claims, which the next-row claims follow.
     pub fn total_claims(&self) -> usize {
         self.num_claims
     }
@@ -803,7 +835,7 @@ impl RingSwitchPlan {
         &self.next_slots
     }
 
-    /// Returns the polynomial and plan block that commit each unit, noise
+    /// Lists the polynomial and plan block that commit each unit, noise
     /// not counted; `None` for a whole unit bound to its column's planes.
     pub fn unit_blocks(&self) -> Vec<Option<(PolyKind, usize)>> {
         self.places
@@ -817,31 +849,35 @@ impl RingSwitchPlan {
             .collect()
     }
 
+    /// Sums the bytes of one row, its columns at code field width plus `h` planes.
     pub fn row_bytes(&self) -> usize {
         let trace: usize = self.phys_rs.iter().map(|ct| ct.byte_size()).sum();
 
         trace + self.h_cols * ColumnType::B128.byte_size()
     }
 
+    /// Counts the plan blocks of the table's trace polynomials.
     pub fn trace_blocks(&self) -> usize {
         self.blocks.len()
     }
 
-    /// Returns the blocks of the table's fixed polynomial:
+    /// Counts the blocks of the table's fixed polynomial:
     /// its pinned columns, then its rank clocks.
     pub fn fixed_blocks(&self) -> usize {
         self.fixed.columns.len() + self.fixed.clocks
     }
 
-    /// Returns the physical columns the fixed polynomial holds.
+    /// Lists the physical columns the fixed polynomial holds.
     pub fn fixed_columns(&self) -> &[usize] {
         &self.fixed.columns
     }
 
+    /// Lists each trace block's columns, each with the bit its cells start at.
     pub fn blocks(&self) -> &[Vec<(usize, usize)>] {
         &self.blocks
     }
 
+    /// Lists the plane bindings in claim indices.
     pub fn binding_claims(&self) -> Vec<ClaimBinding> {
         self.bindings
             .iter()
@@ -853,6 +889,7 @@ impl RingSwitchPlan {
             .collect()
     }
 
+    /// Counts the binding rows, two where the whole read ships its next-row claim.
     pub fn binding_rows(&self) -> usize {
         self.bindings
             .iter()
@@ -860,7 +897,7 @@ impl RingSwitchPlan {
             .sum()
     }
 
-    /// Returns the first rank clock's claim, the clocks
+    /// Finds the first rank clock's claim, the clocks
     /// following it in turn; `None` without clocks.
     pub fn first_clock_claim(&self) -> Option<usize> {
         let h_first = self.num_claims - self.h_cols - self.h_blinds;
@@ -1131,6 +1168,7 @@ pub struct RingMaps<'a, F> {
 }
 
 impl<'a, F: TowerField + HardwareField + From<u128>> RingMaps<'a, F> {
+    /// Starts the maps at the mixing challenges `r''`, with no field tabulated.
     pub fn new(r_mix: &'a [F]) -> Self {
         Self {
             r_mix,
@@ -1143,7 +1181,6 @@ impl<'a, F: TowerField + HardwareField + From<u128>> RingMaps<'a, F> {
 
     fn tabulate(&mut self, plan: &RingSwitchPlan) -> Result<(), Error> {
         let zero = Flat::from_raw(F::ZERO);
-
         for unit in &plan.units {
             if unit.field == ColumnType::B128
                 || self.fields.iter().any(|(field, _)| *field == unit.field)
@@ -1403,6 +1440,7 @@ fn expand_pass_through<F: TraceCompatibleField>(
     }
 }
 
+/// Tabulates `eq(r, x)` over the hypercube, `r[0]` on the lowest index bit.
 pub fn eq_tensor_b<F: TowerField>(r: &[F]) -> Vec<F> {
     let mut t = vec![F::ONE];
     for &ri in r {
@@ -1423,8 +1461,8 @@ pub fn eq_tensor_b<F: TowerField>(r: &[F]) -> Vec<F> {
     t
 }
 
-/// `m_u` with `φ_K(x) = Σ_u m_u·bit_u(x)` over the tower bits,
-/// `K` the field of `field`: `eq(r'', ⌊u/w⌋)·π_{u mod w}`
+/// Computes the `m_u` with `φ_K(x) = Σ_u m_u·bit_u(x)` over the
+/// tower bits, `K` the field of `field`: `eq(r'', ⌊u/w⌋)·π_{u mod w}`
 /// on the first `log2(F::BITS/w)` coordinates of `r''`.
 pub fn field_coeffs<F: TowerField + From<u128>>(field: ColumnType, r_mix: &[F]) -> Vec<F> {
     let width = field_bits(field);
@@ -1484,7 +1522,7 @@ pub fn ring_target<F: TowerField + HardwareField + From<u128>>(
     Ok(target.to_tower())
 }
 
-/// Per-claim `(field, a_c)` with `ring_target = Σ_c a_c·φ_K(c_c)`,
+/// Computes per claim `(field, a_c)` with `ring_target = Σ_c a_c·φ_K(c_c)`,
 /// `K` the field of the claim's unit, `φ` the identity on GF(2^128).
 pub fn claim_weights<F: TowerField + HardwareField + From<u128>>(
     plan: &RingSwitchPlan,
@@ -1518,6 +1556,7 @@ pub fn claim_weights<F: TowerField + HardwareField + From<u128>>(
     weights
 }
 
+/// Gives the bit width of the field the column type names, 1 for `Bit`.
 pub fn field_bits(field: ColumnType) -> usize {
     match field {
         ColumnType::Bit => 1,
