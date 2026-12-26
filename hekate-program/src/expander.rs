@@ -38,31 +38,36 @@ use hekate_math::{Bit, Block8, Block16, Block32, Block64, Flat, HardwareField, T
 use crate::fold_pool::UnitWeights;
 use crate::linearized::{LinearMap, MAX_BYTES, width_error};
 
+/// Planes of the ring blind, the uniform column that
+/// blinded tables add once they read some column as bits.
 pub const RING_BLIND_BITS: usize = 128;
+
+/// Degree of the eval sumcheck's round polynomials.
 pub const EVAL_SUMCHECK_DEGREE: usize = 2;
 
 /// Bits of a code symbol: the width a unit packs into.
 const BITS: usize = 128;
 
-/// Serializable expansion step descriptor.
+/// One packing entry, its physical columns and how constraints read them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExpansionEntry {
-    ExpandBits {
-        count: usize,
-        storage: ColumnType,
-    },
-    PassThrough {
-        count: usize,
-        storage: ColumnType,
-    },
-    ControlBits {
-        count: usize,
-    },
+    /// The next `count` `storage` columns, each read as its tower bits.
+    ExpandBits { count: usize, storage: ColumnType },
+
+    /// The next `count` `storage` columns, each read whole.
+    PassThrough { count: usize, storage: ColumnType },
+
+    /// The next `count` `Bit` columns, each read whole.
+    ControlBits { count: usize },
+
+    /// `count` earlier `storage` columns from `phy_col_start`, read whole again.
     ReusePassThrough {
         phy_col_start: usize,
         count: usize,
         storage: ColumnType,
     },
+
+    /// `count` earlier `storage` columns from `phy_col_start`, read as bits again.
     ReuseExpandBits {
         phy_col_start: usize,
         count: usize,
@@ -73,16 +78,13 @@ pub enum ExpansionEntry {
 /// Physical-to-virtual column mapping rule.
 #[derive(Clone, Copy, Debug)]
 enum EntryKind {
-    /// N physical columns to N ×
-    /// bit_width virtual Bit columns.
+    /// N physical columns to N × bit_width virtual Bit columns.
     ExpandBits { count: usize, storage: ColumnType },
 
-    /// N physical columns to N virtual
-    /// columns of the same type.
+    /// N physical columns to N virtual columns of the same type.
     PassThrough { count: usize, storage: ColumnType },
 
-    /// N physical Bit columns
-    /// to N virtual Bit columns.
+    /// N physical Bit columns to N virtual Bit columns.
     ControlBits { count: usize },
 }
 
@@ -113,6 +115,7 @@ struct CompiledEntry {
 
     /// Byte offset in the committed row.
     byte_offset: usize,
+    virt_start: usize,
     kind: EntryKind,
 
     /// True if this entry reuses physical
@@ -120,20 +123,33 @@ struct CompiledEntry {
     reuse: bool,
 }
 
-/// Ties whole unit `unit` to `width` planes of ring unit
+/// Binding of whole unit `unit` to `width` planes of ring unit
 /// `ring` from `first` on: `c = Σ_v π_v c[first + v]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlaneBinding {
+    /// Unit of the whole read.
     pub unit: usize,
+
+    /// Unit holding the column's planes.
     pub ring: usize,
+
+    /// Position of the first plane among the claims of `ring`.
     pub first: usize,
+
+    /// Count of planes bound, the column's width in bits.
     pub width: usize,
 }
 
+/// Plane binding in claim indices, as the outer statement reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClaimBinding {
+    /// Claim of the whole read.
     pub whole: usize,
+
+    /// Claim of the first plane, the rest following in order.
     pub first: usize,
+
+    /// Count of plane claims.
     pub width: usize,
 }
 
@@ -142,7 +158,10 @@ pub struct ClaimBinding {
 /// width. A unit over GF(2^128) is one whole column.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unit {
+    /// Field `K` of the unit, named by its column type.
     pub field: ColumnType,
+
+    /// Indices of the claims the unit packs, lowest bit position first.
     pub claims: Vec<usize>,
 
     /// Marks a unit that also ships
@@ -190,13 +209,12 @@ impl ColumnRead {
     }
 }
 
-/// Declarative physical->virtual column expander for chiplets.
-///
-/// Built once per chiplet, generates `virtual_layout()`, `parse_row()`,
-/// and `expand_variants()` from the same packing specification.
+/// Packing of one table, mapping the physical columns it commits,
+/// entry by entry, to the virtual columns its constraints read.
 #[derive(Clone, Debug)]
 pub struct VirtualExpander {
     entries: Vec<CompiledEntry>,
+    fresh: Vec<usize>,
     num_virtual: usize,
     num_physical: usize,
     physical_row_bytes: usize,
@@ -205,9 +223,11 @@ pub struct VirtualExpander {
 }
 
 impl VirtualExpander {
+    /// Starts the packing with no entries.
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
+            fresh: Vec::new(),
             num_virtual: 0,
             num_physical: 0,
             physical_row_bytes: 0,
@@ -216,8 +236,7 @@ impl VirtualExpander {
         }
     }
 
-    /// Finalize the builder. Returns `Err` if any
-    /// builder step recorded a validation error.
+    /// Finishes the packing, failing with the first error its calls recorded.
     pub fn build(self) -> Result<Self, Error> {
         match self.error {
             Some(e) => Err(e),
@@ -225,8 +244,8 @@ impl VirtualExpander {
         }
     }
 
-    /// N physical columns of `storage` type
-    /// to N × bit_width virtual Bit columns.
+    /// Adds `count` physical `storage` columns (`B8` to `B64`) read as tower bits.
+    /// Each gives one virtual `Bit` column per bit, lowest bit first.
     pub fn expand_bits(mut self, count: usize, storage: ColumnType) -> Self {
         if self.error.is_some() {
             return self;
@@ -242,10 +261,12 @@ impl VirtualExpander {
 
         let byte_offset = self.physical_row_bytes;
         let phy_col_start = self.num_physical;
+        let virt_start = self.num_virtual;
 
-        self.entries.push(CompiledEntry {
+        self.push_entry(CompiledEntry {
             phy_col_start,
             byte_offset,
+            virt_start,
             kind: EntryKind::ExpandBits { count, storage },
             reuse: false,
         });
@@ -261,15 +282,20 @@ impl VirtualExpander {
         self
     }
 
-    /// N physical columns pass through
-    /// 1:1 as virtual columns.
+    /// Adds `count` physical `storage` columns that constraints read whole.
     pub fn pass_through(mut self, count: usize, storage: ColumnType) -> Self {
+        if self.error.is_some() {
+            return self;
+        }
+
         let byte_offset = self.physical_row_bytes;
         let phy_col_start = self.num_physical;
+        let virt_start = self.num_virtual;
 
-        self.entries.push(CompiledEntry {
+        self.push_entry(CompiledEntry {
             phy_col_start,
             byte_offset,
+            virt_start,
             kind: EntryKind::PassThrough { count, storage },
             reuse: false,
         });
@@ -283,14 +309,20 @@ impl VirtualExpander {
         self
     }
 
-    /// N physical Bit columns pass through 1:1.
+    /// Adds `count` physical `Bit` columns that constraints read whole.
     pub fn control_bits(mut self, count: usize) -> Self {
+        if self.error.is_some() {
+            return self;
+        }
+
         let byte_offset = self.physical_row_bytes;
         let phy_col_start = self.num_physical;
+        let virt_start = self.num_virtual;
 
-        self.entries.push(CompiledEntry {
+        self.push_entry(CompiledEntry {
             phy_col_start,
             byte_offset,
+            virt_start,
             kind: EntryKind::ControlBits { count },
             reuse: false,
         });
@@ -304,23 +336,26 @@ impl VirtualExpander {
         self
     }
 
-    /// Emit pass-through for columns already
-    /// declared by a prior fresh entry.
-    /// Does not advance the physical cursor.
+    /// Lets constraints read `count` columns from `phy_col_start` whole without
+    /// committing them again, refusing columns that no single entry added.
     pub fn reuse_pass_through(mut self, phy_col_start: usize, count: usize) -> Self {
         if self.error.is_some() {
             return self;
         }
 
-        if phy_col_start + count > self.num_physical {
-            self.error = Some(Error::Protocol {
-                protocol: "virtual_expand",
-                message: "reuse_pass_through: range exceeds declared physical columns",
-            });
-            return self;
-        }
+        let end = match phy_col_start.checked_add(count) {
+            Some(end) if end <= self.num_physical => end,
+            _ => {
+                self.error = Some(Error::Protocol {
+                    protocol: "virtual_expand",
+                    message: "reuse_pass_through: range exceeds declared physical columns",
+                });
 
-        let (byte_offset, storage) = match self.find_phy_source(phy_col_start, count) {
+                return self;
+            }
+        };
+
+        let (byte_offset, storage) = match self.find_phy_source(phy_col_start, end) {
             Ok(v) => v,
             Err(e) => {
                 self.error = Some(e);
@@ -328,9 +363,10 @@ impl VirtualExpander {
             }
         };
 
-        self.entries.push(CompiledEntry {
+        self.push_entry(CompiledEntry {
             phy_col_start,
             byte_offset,
+            virt_start: self.num_virtual,
             kind: EntryKind::PassThrough { count, storage },
             reuse: true,
         });
@@ -342,23 +378,26 @@ impl VirtualExpander {
         self
     }
 
-    /// Emit bit-expansion for columns already
-    /// declared by a prior fresh entry.
-    /// Does not advance the physical cursor.
+    /// Lets constraints read `count` columns from `phy_col_start` as tower bits
+    /// without committing them again, bit order and types as in `expand_bits`.
     pub fn reuse_expand_bits(mut self, phy_col_start: usize, count: usize) -> Self {
         if self.error.is_some() {
             return self;
         }
 
-        if phy_col_start + count > self.num_physical {
-            self.error = Some(Error::Protocol {
-                protocol: "virtual_expand",
-                message: "reuse_expand_bits: range exceeds declared physical columns",
-            });
-            return self;
-        }
+        let end = match phy_col_start.checked_add(count) {
+            Some(end) if end <= self.num_physical => end,
+            _ => {
+                self.error = Some(Error::Protocol {
+                    protocol: "virtual_expand",
+                    message: "reuse_expand_bits: range exceeds declared physical columns",
+                });
 
-        let (byte_offset, storage) = match self.find_phy_source(phy_col_start, count) {
+                return self;
+            }
+        };
+
+        let (byte_offset, storage) = match self.find_phy_source(phy_col_start, end) {
             Ok(v) => v,
             Err(e) => {
                 self.error = Some(e);
@@ -374,9 +413,10 @@ impl VirtualExpander {
             }
         };
 
-        self.entries.push(CompiledEntry {
+        self.push_entry(CompiledEntry {
             phy_col_start,
             byte_offset,
+            virt_start: self.num_virtual,
             kind: EntryKind::ExpandBits { count, storage },
             reuse: true,
         });
@@ -391,9 +431,7 @@ impl VirtualExpander {
         self
     }
 
-    /// Append another expander's entries after this
-    /// one's, shifting its physical references onto
-    /// this expander's coordinate space.
+    /// Appends the entries of `other`, its columns numbered after this one's.
     pub fn append(mut self, other: &VirtualExpander) -> Self {
         if self.error.is_some() {
             return self;
@@ -406,11 +444,13 @@ impl VirtualExpander {
 
         let phy_shift = self.num_physical;
         let byte_shift = self.physical_row_bytes;
+        let virt_shift = self.num_virtual;
 
         for entry in &other.entries {
-            self.entries.push(CompiledEntry {
+            self.push_entry(CompiledEntry {
                 phy_col_start: entry.phy_col_start + phy_shift,
                 byte_offset: entry.byte_offset + byte_shift,
+                virt_start: entry.virt_start + virt_shift,
                 kind: entry.kind,
                 reuse: entry.reuse,
             });
@@ -425,21 +465,25 @@ impl VirtualExpander {
         self
     }
 
+    /// Counts the virtual columns that constraints read.
     #[inline]
     pub fn num_virtual_columns(&self) -> usize {
         self.num_virtual
     }
 
+    /// Counts the physical columns that the table commits.
     #[inline]
     pub fn num_physical_columns(&self) -> usize {
         self.num_physical
     }
 
+    /// Gives the byte length of one physical row.
     #[inline]
     pub fn physical_row_bytes(&self) -> usize {
         self.physical_row_bytes
     }
 
+    /// Lists the type of each virtual column, in order.
     #[inline]
     pub fn virtual_layout(&self) -> &[ColumnType] {
         &self.virtual_layout
@@ -449,12 +493,10 @@ impl VirtualExpander {
     /// past the layout or store another type; uncovered
     /// columns enter no master fold, and nothing binds their cells.
     pub(crate) fn check_layout(&self, layout: &[ColumnType]) -> Result<(), Error> {
-        unit_ops(layout, Some(&self.expansion_entries())).map(|_| ())
+        unit_ops(layout, Some(&self.expansion_entries()), |_| {})
     }
 
-    /// Verifier-side:
-    /// parse committed physical row bytes
-    /// into virtual field elements.
+    /// Parses one physical row's bytes into its virtual row, appended to `res`.
     pub fn parse_row<F: TraceCompatibleField>(
         &self,
         bytes: &[u8],
@@ -502,9 +544,8 @@ impl VirtualExpander {
         Ok(())
     }
 
-    /// Prover-side:
-    /// expand physical `ColumnTrace`
-    /// into virtual `PolyVariant`s.
+    /// Builds one borrowed `PolyVariant` per virtual column over `trace`,
+    /// the expander's physical columns starting at `phy_start_idx`.
     pub fn expand_variants<'a, F, T: Trace + ?Sized>(
         &self,
         trace: &'a T,
@@ -563,7 +604,7 @@ impl VirtualExpander {
         Ok(variants)
     }
 
-    /// Wire-format serialization descriptor.
+    /// Lists the entries in order, as the wire format and `program_id` read them.
     pub fn expansion_entries(&self) -> Vec<ExpansionEntry> {
         self.entries
             .iter()
@@ -594,71 +635,62 @@ impl VirtualExpander {
     }
 
     pub(crate) fn column_read(&self, virt: usize) -> Option<ColumnRead> {
-        let mut base = 0usize;
-        for entry in &self.entries {
-            let width = match entry.kind {
-                EntryKind::ExpandBits { count, storage } => count * storage.byte_size() * 8,
-                EntryKind::PassThrough { count, .. } | EntryKind::ControlBits { count } => count,
-            };
+        let after = self
+            .entries
+            .partition_point(|entry| entry.virt_start <= virt);
 
-            if virt < base + width {
-                let offset = virt - base;
+        let entry = self.entries.get(after.checked_sub(1)?)?;
+        let offset = virt - entry.virt_start;
 
-                return Some(match entry.kind {
-                    EntryKind::ExpandBits { storage, .. } => {
-                        let planes = storage.byte_size() * 8;
+        match entry.kind {
+            EntryKind::ExpandBits { count, storage } => {
+                let planes = storage.byte_size() * 8;
 
-                        ColumnRead::Plane {
-                            column: entry.phy_col_start + offset / planes,
-                            bit: offset % planes,
-                            planes,
-                        }
-                    }
-                    EntryKind::PassThrough { .. } | EntryKind::ControlBits { .. } => {
-                        ColumnRead::Whole(entry.phy_col_start + offset)
-                    }
-                });
+                (offset < count * planes).then_some(ColumnRead::Plane {
+                    column: entry.phy_col_start + offset / planes,
+                    bit: offset % planes,
+                    planes,
+                })
             }
-
-            base += width;
+            EntryKind::PassThrough { count, .. } | EntryKind::ControlBits { count } => {
+                (offset < count).then_some(ColumnRead::Whole(entry.phy_col_start + offset))
+            }
         }
-
-        None
     }
 
-    // Fresh entries have phy_col_start == running_phy;
-    // reuse entries point backward.
-    fn find_phy_source(
-        &self,
-        target_start: usize,
-        target_count: usize,
-    ) -> Result<(usize, ColumnType), Error> {
-        let mut running_phy = 0usize;
-        for entry in &self.entries {
-            if entry.phy_col_start != running_phy {
-                continue;
-            }
-
-            let entry_count = entry.kind.count();
-            let entry_end = running_phy + entry_count;
-
-            if target_start >= running_phy && target_start + target_count <= entry_end {
-                let storage = entry.kind.storage();
-                let offset_in_entry = target_start - running_phy;
-
-                return Ok((
-                    entry.byte_offset + offset_in_entry * storage.byte_size(),
-                    storage,
-                ));
-            }
-
-            running_phy = entry_end;
+    fn push_entry(&mut self, entry: CompiledEntry) {
+        if !entry.reuse {
+            self.fresh.push(self.entries.len());
         }
 
-        Err(Error::Protocol {
-            protocol: "virtual_expand",
-            message: "reuse: source columns not found in any single fresh entry",
-        })
+        self.entries.push(entry);
+    }
+
+    // Fresh entries tile the physical columns in order, their
+    // ends never descending; reuse entries point backward.
+    fn find_phy_source(&self, start: usize, end: usize) -> Result<(usize, ColumnType), Error> {
+        let fresh_end =
+            |&at: &usize| self.entries[at].phy_col_start + self.entries[at].kind.count();
+
+        let source = self
+            .fresh
+            .get(self.fresh.partition_point(|at| fresh_end(at) < end))
+            .map(|&at| &self.entries[at]);
+
+        match source {
+            Some(entry) if entry.phy_col_start <= start => {
+                let storage = entry.kind.storage();
+
+                Ok((
+                    entry.byte_offset + (start - entry.phy_col_start) * storage.byte_size(),
+                    storage,
+                ))
+            }
+            _ => Err(Error::Protocol {
+                protocol: "virtual_expand",
+                message: "reuse: source columns not found in any single fresh entry",
+            }),
+        }
     }
 }
 
@@ -672,20 +704,34 @@ impl Default for VirtualExpander {
 /// physical columns, ascending, then its rank clock columns.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct FixedBlocks {
+    /// Indices of the pinned physical columns, strictly ascending.
     pub columns: Vec<usize>,
+
+    /// Count of rank clock columns.
     pub clocks: usize,
 }
 
-/// Maps the claimed virtual evals and the committed columns onto
+/// Map of the claimed virtual evals and the committed columns onto
 /// units: a bit-expanded column's planes join a GF(2) unit, and
 /// a column read only whole joins a unit over its own field.
 #[derive(Clone)]
 pub struct RingSwitchPlan {
+    /// Length of `units`.
     pub num_units: usize,
+
+    /// Units, data first, then blinds, rank clocks, `h` and its blinds.
     pub units: Vec<Unit>,
+
+    /// Code field type of each physical column, the blinds last.
     pub phys_rs: Vec<ColumnType>,
+
+    /// Count of blind columns, the ring blind included.
     pub blind_cols: usize,
+
+    /// Count of committed `h` planes.
     pub h_cols: usize,
+
+    /// Count of blinds in the helper polynomial.
     pub h_blinds: usize,
 
     layout: Vec<ColumnType>,
@@ -698,12 +744,14 @@ pub struct RingSwitchPlan {
     expands: bool,
 
     fixed: FixedBlocks,
+    fixed_claims: Vec<bool>,
     places: Vec<Place>,
     blocks: Vec<Vec<(usize, usize)>>,
     bindings: Vec<PlaneBinding>,
 }
 
 impl RingSwitchPlan {
+    /// Builds the plan that keeps each physical column in its own trace block.
     pub fn new(
         layout: &[ColumnType],
         entries: Option<&[ExpansionEntry]>,
@@ -716,8 +764,8 @@ impl RingSwitchPlan {
         Self::build(layout, entries, num_blind, num_h, next_read, false, fixed)
     }
 
-    /// [`Self::new`] with `fixed` moved to the table's fixed polynomial;
-    /// errs on a column outside the layout or out of ascending order.
+    /// Builds the plan with `fixed` moved to the table's fixed polynomial,
+    /// refusing columns outside the layout or out of ascending order.
     pub fn with_fixed(
         layout: &[ColumnType],
         entries: Option<&[ExpansionEntry]>,
@@ -751,22 +799,27 @@ impl RingSwitchPlan {
         )
     }
 
+    /// Tests whether any unit's field is narrower than GF(2^128).
     pub fn has_subfield_units(&self) -> bool {
         self.units.iter().any(|u| u.field != ColumnType::B128)
     }
 
+    /// Tests whether any column is read as bits.
     pub fn expands_bits(&self) -> bool {
         self.expands
     }
 
+    /// Tests whether the plan carries the ring blind column.
     pub fn has_ring_blind(&self) -> bool {
         self.blind_cols > self.num_blind
     }
 
+    /// Counts the blind columns read whole, the ring blind left out.
     pub fn whole_blinds(&self) -> usize {
         self.num_blind
     }
 
+    /// Counts the current-row claims, which the next-row claims follow.
     pub fn total_claims(&self) -> usize {
         self.num_claims
     }
@@ -782,7 +835,7 @@ impl RingSwitchPlan {
         &self.next_slots
     }
 
-    /// Returns the polynomial and plan block that commit each unit, noise
+    /// Lists the polynomial and plan block that commit each unit, noise
     /// not counted; `None` for a whole unit bound to its column's planes.
     pub fn unit_blocks(&self) -> Vec<Option<(PolyKind, usize)>> {
         self.places
@@ -796,31 +849,35 @@ impl RingSwitchPlan {
             .collect()
     }
 
+    /// Sums the bytes of one row, its columns at code field width plus `h` planes.
     pub fn row_bytes(&self) -> usize {
         let trace: usize = self.phys_rs.iter().map(|ct| ct.byte_size()).sum();
 
         trace + self.h_cols * ColumnType::B128.byte_size()
     }
 
+    /// Counts the plan blocks of the table's trace polynomials.
     pub fn trace_blocks(&self) -> usize {
         self.blocks.len()
     }
 
-    /// Returns the blocks of the table's fixed polynomial:
+    /// Counts the blocks of the table's fixed polynomial:
     /// its pinned columns, then its rank clocks.
     pub fn fixed_blocks(&self) -> usize {
         self.fixed.columns.len() + self.fixed.clocks
     }
 
-    /// Returns the physical columns the fixed polynomial holds.
+    /// Lists the physical columns the fixed polynomial holds.
     pub fn fixed_columns(&self) -> &[usize] {
         &self.fixed.columns
     }
 
+    /// Lists each trace block's columns, each with the bit its cells start at.
     pub fn blocks(&self) -> &[Vec<(usize, usize)>] {
         &self.blocks
     }
 
+    /// Lists the plane bindings in claim indices.
     pub fn binding_claims(&self) -> Vec<ClaimBinding> {
         self.bindings
             .iter()
@@ -832,6 +889,7 @@ impl RingSwitchPlan {
             .collect()
     }
 
+    /// Counts the binding rows, two where the whole read ships its next-row claim.
     pub fn binding_rows(&self) -> usize {
         self.bindings
             .iter()
@@ -839,7 +897,7 @@ impl RingSwitchPlan {
             .sum()
     }
 
-    /// Returns the first rank clock's claim, the clocks
+    /// Finds the first rank clock's claim, the clocks
     /// following it in turn; `None` without clocks.
     pub fn first_clock_claim(&self) -> Option<usize> {
         let h_first = self.num_claims - self.h_cols - self.h_blinds;
@@ -849,10 +907,7 @@ impl RingSwitchPlan {
 
     /// Tests whether the fixed polynomial commits `claim`.
     pub fn fixed_claim(&self, claim: usize) -> bool {
-        self.units
-            .iter()
-            .zip(&self.places)
-            .any(|(unit, place)| matches!(place, Place::Fixed(_)) && unit.claims.contains(&claim))
+        self.fixed_claims.get(claim).copied().unwrap_or(false)
     }
 
     fn build(
@@ -865,7 +920,9 @@ impl RingSwitchPlan {
         fixed: FixedBlocks,
     ) -> Result<Self, Error> {
         let num_data = layout.len();
-        let ops = unit_ops(layout, entries)?;
+
+        let mut ops = Vec::new();
+        unit_ops(layout, entries, |op| ops.push(op))?;
 
         let mut rings = vec![0usize; num_data];
         let mut reads = vec![0usize; num_data];
@@ -975,29 +1032,25 @@ impl RingSwitchPlan {
 
         let mut block_of = vec![0usize; num_phys];
         let mut blocks: Vec<Vec<(usize, usize)>> = Vec::new();
-        let mut placed = vec![false; num_phys];
+        let mut unit_block = vec![None; b.units.len()];
 
         for p in (num_data..num_phys).chain(0..num_data) {
-            if placed[p] || fixed_slot.get(p).is_some_and(Option::is_some) {
+            if fixed_slot.get(p).is_some_and(Option::is_some) {
                 continue;
             }
 
-            let members: Vec<(usize, usize)> = match b.slots[p] {
-                Some((unit, _, _)) => (p..num_phys)
-                    .filter_map(|q| match b.slots[q] {
-                        Some((u, first, _)) if u == unit => Some((q, first)),
-                        _ => None,
-                    })
-                    .collect(),
-                None => vec![(p, 0)],
+            let (block, first) = match b.slots[p] {
+                Some((unit, first, _)) => (*unit_block[unit].get_or_insert(blocks.len()), first),
+                None => (blocks.len(), 0),
             };
 
-            for &(q, _) in &members {
-                block_of[q] = blocks.len();
-                placed[q] = true;
+            if block == blocks.len() {
+                blocks.push(Vec::new());
             }
 
-            blocks.push(members);
+            blocks[block].push((p, first));
+
+            block_of[p] = block;
         }
 
         let mut bindings = Vec::new();
@@ -1066,6 +1119,15 @@ impl RingSwitchPlan {
             })
             .collect();
 
+        let mut fixed_claims = vec![false; b.claim];
+        for (unit, home) in b.units.iter().zip(&b.homes) {
+            if matches!(home, Home::Fixed(_)) {
+                for &c in &unit.claims {
+                    fixed_claims[c] = true;
+                }
+            }
+        }
+
         let phys_rs = layout
             .iter()
             .map(|ct| ct.rs_field())
@@ -1088,6 +1150,7 @@ impl RingSwitchPlan {
             num_claims: b.claim,
             expands,
             fixed,
+            fixed_claims,
             places,
             blocks,
             bindings,
@@ -1105,6 +1168,7 @@ pub struct RingMaps<'a, F> {
 }
 
 impl<'a, F: TowerField + HardwareField + From<u128>> RingMaps<'a, F> {
+    /// Starts the maps at the mixing challenges `r''`, with no field tabulated.
     pub fn new(r_mix: &'a [F]) -> Self {
         Self {
             r_mix,
@@ -1117,7 +1181,6 @@ impl<'a, F: TowerField + HardwareField + From<u128>> RingMaps<'a, F> {
 
     fn tabulate(&mut self, plan: &RingSwitchPlan) -> Result<(), Error> {
         let zero = Flat::from_raw(F::ZERO);
-
         for unit in &plan.units {
             if unit.field == ColumnType::B128
                 || self.fields.iter().any(|(field, _)| *field == unit.field)
@@ -1377,6 +1440,7 @@ fn expand_pass_through<F: TraceCompatibleField>(
     }
 }
 
+/// Tabulates `eq(r, x)` over the hypercube, `r[0]` on the lowest index bit.
 pub fn eq_tensor_b<F: TowerField>(r: &[F]) -> Vec<F> {
     let mut t = vec![F::ONE];
     for &ri in r {
@@ -1397,8 +1461,8 @@ pub fn eq_tensor_b<F: TowerField>(r: &[F]) -> Vec<F> {
     t
 }
 
-/// `m_u` with `φ_K(x) = Σ_u m_u·bit_u(x)` over the tower bits,
-/// `K` the field of `field`: `eq(r'', ⌊u/w⌋)·π_{u mod w}`
+/// Computes the `m_u` with `φ_K(x) = Σ_u m_u·bit_u(x)` over the
+/// tower bits, `K` the field of `field`: `eq(r'', ⌊u/w⌋)·π_{u mod w}`
 /// on the first `log2(F::BITS/w)` coordinates of `r''`.
 pub fn field_coeffs<F: TowerField + From<u128>>(field: ColumnType, r_mix: &[F]) -> Vec<F> {
     let width = field_bits(field);
@@ -1458,7 +1522,7 @@ pub fn ring_target<F: TowerField + HardwareField + From<u128>>(
     Ok(target.to_tower())
 }
 
-/// Per-claim `(field, a_c)` with `ring_target = Σ_c a_c·φ_K(c_c)`,
+/// Computes per claim `(field, a_c)` with `ring_target = Σ_c a_c·φ_K(c_c)`,
 /// `K` the field of the claim's unit, `φ` the identity on GF(2^128).
 pub fn claim_weights<F: TowerField + HardwareField + From<u128>>(
     plan: &RingSwitchPlan,
@@ -1492,6 +1556,7 @@ pub fn claim_weights<F: TowerField + HardwareField + From<u128>>(
     weights
 }
 
+/// Gives the bit width of the field the column type names, 1 for `Bit`.
 pub fn field_bits(field: ColumnType) -> usize {
     match field {
         ColumnType::Bit => 1,
@@ -1506,11 +1571,13 @@ pub fn field_bits(field: ColumnType) -> usize {
 fn unit_ops(
     layout: &[ColumnType],
     entries: Option<&[ExpansionEntry]>,
-) -> Result<Vec<UnitOp>, Error> {
+    mut op: impl FnMut(UnitOp),
+) -> Result<(), Error> {
     let num_phys = layout.len();
 
     let Some(entries) = entries else {
-        return Ok((0..num_phys).map(UnitOp::Whole).collect());
+        (0..num_phys).map(UnitOp::Whole).for_each(op);
+        return Ok(());
     };
 
     let covers = |start: usize, count: usize, storage: ColumnType| -> Result<Range<usize>, Error> {
@@ -1532,9 +1599,7 @@ fn unit_ops(
         Ok(start..end)
     };
 
-    let mut ops = Vec::new();
     let mut running = 0usize;
-
     for e in entries {
         match *e {
             ExpansionEntry::ExpandBits { count, storage } => {
@@ -1543,28 +1608,30 @@ fn unit_ops(
 
                 running = cols.end;
 
-                ops.extend(cols.map(|p| UnitOp::Ring(p, bits)));
+                cols.map(|p| UnitOp::Ring(p, bits)).for_each(&mut op);
             }
             ExpansionEntry::PassThrough { count, storage } => {
                 let cols = covers(running, count, storage)?;
 
                 running = cols.end;
 
-                ops.extend(cols.map(UnitOp::Whole));
+                cols.map(UnitOp::Whole).for_each(&mut op);
             }
             ExpansionEntry::ControlBits { count } => {
                 let cols = covers(running, count, ColumnType::Bit)?;
 
                 running = cols.end;
 
-                ops.extend(cols.map(UnitOp::Whole));
+                cols.map(UnitOp::Whole).for_each(&mut op);
             }
             ExpansionEntry::ReusePassThrough {
                 phy_col_start,
                 count,
                 storage,
             } => {
-                ops.extend(covers(phy_col_start, count, storage)?.map(UnitOp::Whole));
+                covers(phy_col_start, count, storage)?
+                    .map(UnitOp::Whole)
+                    .for_each(&mut op);
             }
             ExpansionEntry::ReuseExpandBits {
                 phy_col_start,
@@ -1574,7 +1641,7 @@ fn unit_ops(
                 let bits = expand_bit_width(storage)?;
                 let cols = covers(phy_col_start, count, storage)?;
 
-                ops.extend(cols.map(|p| UnitOp::Ring(p, bits)));
+                cols.map(|p| UnitOp::Ring(p, bits)).for_each(&mut op);
             }
         }
     }
@@ -1586,7 +1653,7 @@ fn unit_ops(
         });
     }
 
-    Ok(ops)
+    Ok(())
 }
 
 fn mix_vars<F: TowerField>(field: ColumnType) -> usize {
@@ -1598,6 +1665,123 @@ mod tests {
     use super::*;
     use hekate_core::trace::TraceBuilder;
     use hekate_math::{Block128, Block256, TowerField};
+
+    struct Listed {
+        expander: VirtualExpander,
+        fresh: Vec<(Range<usize>, usize, ColumnType)>,
+        reads: Vec<ColumnRead>,
+    }
+
+    impl Listed {
+        fn new() -> Self {
+            Self {
+                expander: VirtualExpander::new(),
+                fresh: Vec::new(),
+                reads: Vec::new(),
+            }
+        }
+
+        fn fresh(mut self, kind: EntryKind) -> Self {
+            let (start, bytes) = self.next();
+
+            self.fresh
+                .push((start..start + kind.count(), bytes, kind.storage()));
+
+            self.list(start, kind);
+
+            self.expander = match kind {
+                EntryKind::ExpandBits { count, storage } => {
+                    self.expander.expand_bits(count, storage)
+                }
+                EntryKind::PassThrough { count, storage } => {
+                    self.expander.pass_through(count, storage)
+                }
+                EntryKind::ControlBits { count } => self.expander.control_bits(count),
+            };
+
+            self
+        }
+
+        fn reuse(mut self, start: usize, kind: EntryKind) -> Self {
+            self.list(start, kind);
+
+            self.expander = match kind {
+                EntryKind::ExpandBits { count, .. } => {
+                    self.expander.reuse_expand_bits(start, count)
+                }
+                EntryKind::PassThrough { count, .. } | EntryKind::ControlBits { count } => {
+                    self.expander.reuse_pass_through(start, count)
+                }
+            };
+
+            self
+        }
+
+        fn append(mut self, other: &Listed) -> Self {
+            let (columns, bytes) = self.next();
+
+            self.fresh
+                .extend(other.fresh.iter().map(|(cols, at, storage)| {
+                    (
+                        cols.start + columns..cols.end + columns,
+                        at + bytes,
+                        *storage,
+                    )
+                }));
+
+            self.reads
+                .extend(other.reads.iter().map(|read| match *read {
+                    ColumnRead::Whole(column) => ColumnRead::Whole(column + columns),
+                    ColumnRead::Plane {
+                        column,
+                        bit,
+                        planes,
+                    } => ColumnRead::Plane {
+                        column: column + columns,
+                        bit,
+                        planes,
+                    },
+                }));
+
+            self.expander = self.expander.append(&other.expander);
+
+            self
+        }
+
+        fn next(&self) -> (usize, usize) {
+            self.fresh.last().map_or((0, 0), |(cols, bytes, storage)| {
+                (cols.end, bytes + cols.len() * storage.byte_size())
+            })
+        }
+
+        fn list(&mut self, start: usize, kind: EntryKind) {
+            for column in start..start + kind.count() {
+                match kind {
+                    EntryKind::ExpandBits { storage, .. } => {
+                        let planes = field_bits(storage);
+
+                        self.reads.extend((0..planes).map(|bit| ColumnRead::Plane {
+                            column,
+                            bit,
+                            planes,
+                        }));
+                    }
+                    EntryKind::PassThrough { .. } | EntryKind::ControlBits { .. } => {
+                        self.reads.push(ColumnRead::Whole(column));
+                    }
+                }
+            }
+        }
+
+        fn source(&self, start: usize, end: usize) -> Option<(usize, ColumnType)> {
+            self.fresh
+                .iter()
+                .find(|(cols, _, _)| cols.start <= start && end <= cols.end)
+                .map(|(cols, bytes, storage)| {
+                    (bytes + (start - cols.start) * storage.byte_size(), *storage)
+                })
+        }
+    }
 
     fn keccak_expander() -> VirtualExpander {
         VirtualExpander::new()
@@ -1771,6 +1955,36 @@ mod tests {
                 F::BITS
             );
         }
+    }
+
+    fn listings() -> [Listed; 2] {
+        let pass = |count, storage| EntryKind::PassThrough { count, storage };
+        let expand = |count, storage| EntryKind::ExpandBits { count, storage };
+        let bits = |count| EntryKind::ControlBits { count };
+
+        // Zero-count entries before and between 2 B16, 3 Bit and 2 B64
+        // columns, then each reuse kind, one of no columns past the last.
+        let listed = || {
+            Listed::new()
+                .fresh(pass(0, ColumnType::B32))
+                .fresh(expand(2, ColumnType::B16))
+                .fresh(bits(3))
+                .fresh(pass(0, ColumnType::B64))
+                .fresh(pass(2, ColumnType::B64))
+                .reuse(0, pass(2, ColumnType::B16))
+                .reuse(6, expand(1, ColumnType::B64))
+                .reuse(7, pass(0, ColumnType::B64))
+                .reuse(3, pass(2, ColumnType::Bit))
+                .fresh(expand(1, ColumnType::B8))
+                .reuse(7, expand(1, ColumnType::B8))
+        };
+
+        let joined = Listed::new()
+            .fresh(bits(2))
+            .reuse(1, pass(1, ColumnType::Bit))
+            .append(&listed());
+
+        [listed(), joined]
     }
 
     #[test]
@@ -2499,5 +2713,201 @@ mod tests {
         subfield_batch_binds(&mut next, Block256::new, |x: Block256, u| {
             (x.0[u / BITS] >> (u % BITS)) & 1 == 1
         });
+    }
+
+    #[test]
+    fn column_reads_match_listing() {
+        for listed in listings() {
+            assert!(listed.expander.error.is_none());
+            assert_eq!(listed.expander.num_virtual_columns(), listed.reads.len());
+
+            for virt in 0..listed.reads.len() + 2 {
+                assert_eq!(
+                    listed.expander.column_read(virt),
+                    listed.reads.get(virt).copied()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reuse_sources_match_fresh_ranges() {
+        for listed in listings() {
+            let columns = listed.expander.num_physical_columns();
+            for start in 0..columns + 2 {
+                for end in start..columns + 2 {
+                    assert_eq!(
+                        listed.expander.find_phy_source(start, end).ok(),
+                        listed.source(start, end)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reuse_past_address_width_rejected() {
+        let declared = || VirtualExpander::new().pass_through(2, ColumnType::B32);
+
+        assert!(matches!(
+            declared().reuse_pass_through(usize::MAX, 2).build(),
+            Err(Error::Protocol {
+                message: "reuse_pass_through: range exceeds declared physical columns",
+                ..
+            })
+        ));
+        assert!(matches!(
+            declared().reuse_expand_bits(usize::MAX, 2).build(),
+            Err(Error::Protocol {
+                message: "reuse_expand_bits: range exceeds declared physical columns",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn pooled_blocks_group_scattered_members() {
+        let layout = [
+            ColumnType::B32,
+            ColumnType::Bit,
+            ColumnType::B64,
+            ColumnType::B32,
+            ColumnType::Bit,
+            ColumnType::B128,
+            ColumnType::B64,
+            ColumnType::B32,
+            ColumnType::B32,
+            ColumnType::B32,
+        ];
+
+        let pooled = RingSwitchPlan::new(&layout, None, 1, 0, &[true; 10])
+            .unwrap()
+            .pooled()
+            .unwrap();
+
+        // Blind column 10 leads. Each packed unit's block opens at
+        // its first column and lists its members in column order;
+        // column 9 opens a second B32 unit once the first holds 128 bits.
+        assert_eq!(
+            pooled.blocks(),
+            [
+                vec![(10, 0)],
+                vec![(0, 0), (3, 32), (7, 64), (8, 96)],
+                vec![(1, 0), (4, 1)],
+                vec![(2, 0), (6, 64)],
+                vec![(5, 0)],
+                vec![(9, 0)],
+            ]
+        );
+    }
+
+    #[test]
+    fn fixed_claims_match_unit_scan() {
+        let expander = VirtualExpander::new()
+            .expand_bits(1, ColumnType::B8)
+            .pass_through(3, ColumnType::B32)
+            .control_bits(2)
+            .build()
+            .unwrap();
+
+        let layout = [
+            ColumnType::B8,
+            ColumnType::B32,
+            ColumnType::B32,
+            ColumnType::B32,
+            ColumnType::Bit,
+            ColumnType::Bit,
+        ];
+
+        // Fixed claims per case: the 8 planes of column 0 with
+        // columns 2 and 5 and 2 clocks, then one per column or clock.
+        let cases = [
+            (vec![], 0, 0),
+            (vec![0, 2, 5], 2, 12),
+            (vec![1, 3], 0, 2),
+            (vec![], 3, 3),
+        ];
+
+        for (columns, clocks, fixed_claims) in cases {
+            let plan = RingSwitchPlan::with_fixed(
+                &layout,
+                Some(&expander.expansion_entries()),
+                0,
+                2,
+                &[false; 13],
+                FixedBlocks { columns, clocks },
+            )
+            .unwrap();
+
+            let claims = plan.total_claims();
+
+            assert_eq!(
+                (0..claims).filter(|&c| plan.fixed_claim(c)).count(),
+                fixed_claims
+            );
+
+            for claim in 0..claims + 2 {
+                let scanned = plan.units.iter().zip(plan.unit_blocks()).any(|(unit, at)| {
+                    matches!(at, Some((PolyKind::Fixed, _))) && unit.claims.contains(&claim)
+                });
+
+                assert_eq!(plan.fixed_claim(claim), scanned);
+            }
+        }
+    }
+
+    #[test]
+    fn pooled_block_keeps_column_order() {
+        let layout = [ColumnType::B8; 3];
+        let entries = [
+            ExpansionEntry::PassThrough {
+                count: 1,
+                storage: ColumnType::B8,
+            },
+            ExpansionEntry::ExpandBits {
+                count: 2,
+                storage: ColumnType::B8,
+            },
+            ExpansionEntry::ReuseExpandBits {
+                phy_col_start: 0,
+                count: 1,
+                storage: ColumnType::B8,
+            },
+        ];
+
+        let pooled = RingSwitchPlan::new(&layout, Some(&entries), 0, 0, &[false; 1 + 3 * 8])
+            .unwrap()
+            .pooled()
+            .unwrap();
+
+        // (column, bit): columns 1 and 2 open
+        // the unit, column 0 joins at bit 16.
+        assert_eq!(pooled.blocks(), [vec![(0, 16), (1, 0), (2, 8)]]);
+    }
+
+    #[test]
+    fn fresh_builders_stop_after_error() {
+        let declared = VirtualExpander::new().pass_through(1, ColumnType::B32);
+        let widths = (
+            declared.num_physical_columns(),
+            declared.num_virtual_columns(),
+        );
+
+        let failed = declared
+            .expand_bits(1, ColumnType::B128)
+            .pass_through(2, ColumnType::B32)
+            .control_bits(3);
+
+        assert_eq!(
+            (failed.num_physical_columns(), failed.num_virtual_columns()),
+            widths
+        );
+        assert!(matches!(
+            failed.build(),
+            Err(Error::Protocol {
+                message: "ExpandBits requires B8/B16/B32/B64",
+                ..
+            })
+        ));
     }
 }

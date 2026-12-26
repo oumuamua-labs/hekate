@@ -133,7 +133,10 @@ pub fn deserialize_fixed_column<F: TowerField>(
 
             let mut entries = Vec::with_capacity(values.len());
             for (i, v) in values.into_iter().enumerate() {
-                entries.push((rows.get(i) as usize, v));
+                let row = usize::try_from(rows.get(i))
+                    .map_err(|_| wire_err("Sparse row exceeds usize"))?;
+
+                entries.push((row, v));
             }
 
             FixedShape::Sparse(entries)

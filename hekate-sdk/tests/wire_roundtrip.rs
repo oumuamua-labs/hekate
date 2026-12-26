@@ -35,6 +35,7 @@ use hekate_program::constraint::{
 };
 use hekate_program::define_columns;
 use hekate_program::digest::program_id;
+use hekate_program::expander::ExpansionEntry;
 use hekate_program::permutation::{BusKind, PermutationCheckSpec, Source};
 use hekate_program::{Air, FixedColumn, FixedShape, Program, ProgramInstance, ProgramWitness};
 use hekate_sdk::{
@@ -2094,4 +2095,34 @@ fn proof_parts_sum_to_wire_size() {
     let full = proof_sizes(&proof(true, true));
 
     assert!(full.parts().iter().all(|&(_, bytes)| bytes > 0));
+}
+
+#[test]
+fn reuse_expand_entry_round_trips() {
+    let num_rows = 1 << 8;
+
+    let mut cx = Circuit::<F>::new("ReuseExpand", num_rows).unwrap();
+    let word = cx.expand_bits(1, ColumnType::B64);
+    cx.reuse_expand_bits(&word);
+
+    let program = cx.compile().unwrap();
+    let instance = ProgramInstance::new(num_rows, vec![]);
+
+    let bytes = serialize_bundle_header(&program, &instance, &Config::default()).unwrap();
+    let restored: DeserializedBundle<F> = deserialize_bundle(&bytes).unwrap();
+
+    assert_eq!(
+        restored.virtual_expander.map(|e| e.expansion_entries()),
+        Some(vec![
+            ExpansionEntry::ExpandBits {
+                count: 1,
+                storage: ColumnType::B64,
+            },
+            ExpansionEntry::ReuseExpandBits {
+                phy_col_start: 0,
+                count: 1,
+                storage: ColumnType::B64,
+            },
+        ])
+    );
 }

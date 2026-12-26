@@ -536,6 +536,32 @@ impl WaiverStatus {
     }
 }
 
+pub(crate) struct PinIndex {
+    by_column: Vec<(usize, usize)>,
+}
+
+impl PinIndex {
+    pub(crate) fn new(columns: impl IntoIterator<Item = usize>) -> Self {
+        let mut by_column: Vec<(usize, usize)> = columns
+            .into_iter()
+            .enumerate()
+            .map(|(position, column)| (column, position))
+            .collect();
+
+        by_column.sort_unstable();
+
+        Self { by_column }
+    }
+
+    pub(crate) fn first_on(&self, col: usize) -> Option<usize> {
+        let at = self.by_column.partition_point(|&(pinned, _)| pinned < col);
+        match self.by_column.get(at) {
+            Some(&(pinned, position)) if pinned == col => Some(position),
+            _ => None,
+        }
+    }
+}
+
 /// A witness selector gives the prover freedom over which
 /// rows join the bus; every selector must be `None` or an
 /// overlay-pinned member of the table's `fixed_columns()`.
@@ -543,6 +569,7 @@ pub fn validate_fixed_selectors<F>(
     specs: &[(String, PermutationCheckSpec)],
     fixed: &[FixedColumn<F>],
 ) -> errors::Result<()> {
+    let pins = PinIndex::new(fixed.iter().map(|fc| fc.col_idx));
     for (_, spec) in specs {
         if spec.selector.is_none() && spec.recv_selector.is_some() {
             return Err(errors::Error::Protocol {
@@ -561,7 +588,7 @@ pub fn validate_fixed_selectors<F>(
             .flatten()
             .chain(phases)
         {
-            let Some(fc) = fixed.iter().find(|fc| fc.col_idx == sel) else {
+            let Some(fc) = pins.first_on(sel).map(|at| &fixed[at]) else {
                 return Err(errors::Error::Protocol {
                     protocol: "logup_bus",
                     message: "bus selector or clock phase reads a witness column; \
@@ -1129,5 +1156,22 @@ mod tests {
                 .enumerate()
                 .all(|(i, a)| seen[i + 1..].iter().all(|b| a != b))
         );
+    }
+
+    #[test]
+    fn first_pin_matches_scan() {
+        // Columns out of order with gaps,
+        // 7 pinned twice and 2 three times.
+        let columns = [7, 2, 7, 0, 9, 2, 2, usize::MAX, 4];
+
+        let pins = PinIndex::new(columns);
+        for col in (0..12).chain([usize::MAX - 1, usize::MAX]) {
+            assert_eq!(
+                pins.first_on(col),
+                columns.iter().position(|&pinned| pinned == col)
+            );
+        }
+
+        assert_eq!(PinIndex::new([]).first_on(0), None);
     }
 }

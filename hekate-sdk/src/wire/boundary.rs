@@ -47,7 +47,9 @@ pub fn deserialize_boundary<F: TowerField>(
     fb_bc: fb::BoundaryConstraint<'_>,
 ) -> Result<BoundaryConstraint<F>> {
     let col_idx = fb_bc.col_idx() as usize;
-    let row_idx = fb_bc.row_idx() as usize;
+
+    let row_idx = usize::try_from(fb_bc.row_idx())
+        .map_err(|_| super::wire_err("boundary row_idx exceeds usize"))?;
 
     match fb_bc.kind() {
         fb::BoundaryTargetKind::PublicInput => Ok(BoundaryConstraint::with_public_input(

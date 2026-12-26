@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use super::{verifier_opts, wire_err};
+use super::{verifier_err, verifier_opts, wire_err};
 use alloc::vec::Vec;
 use core::fmt;
 use flatbuffers::FlatBufferBuilder;
@@ -145,7 +145,7 @@ pub fn proof_sizes<F: TowerField>(proof: &InnerProof<F>) -> ProofSizes {
 pub fn deserialize_proof<F: TowerField>(bytes: &[u8]) -> Result<InnerProof<F>> {
     let opts = verifier_opts(bytes.len());
     let fb_proof = flatbuffers::root_with_opts::<fb::Proof>(&opts, bytes)
-        .map_err(|_| wire_err("invalid proof FlatBuffer"))?;
+        .map_err(|err| verifier_err(err, "invalid proof FlatBuffer"))?;
 
     if fb_proof.version() != WIRE_PROOF_VERSION {
         return Err(wire_err("proof wire format version mismatch"));
@@ -972,7 +972,7 @@ mod tests {
         assert!(matches!(
             deserialize_proof::<Block128>(bytes),
             Err(Error::Protocol {
-                message: "invalid proof FlatBuffer",
+                message: "FlatBuffer exceeds the apparent size limit",
                 ..
             })
         ));

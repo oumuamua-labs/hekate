@@ -356,7 +356,7 @@ impl<F: TowerField> ConstraintAst<F> {
                 ConstraintExpr::Cell(_) => 1,
                 ConstraintExpr::Const(_) => 0,
                 ConstraintExpr::Add(a, b) => deg[a.0 as usize].max(deg[b.0 as usize]),
-                ConstraintExpr::Mul(a, b) => deg[a.0 as usize] + deg[b.0 as usize],
+                ConstraintExpr::Mul(a, b) => deg[a.0 as usize].saturating_add(deg[b.0 as usize]),
                 ConstraintExpr::Scale(_, a) => deg[a.0 as usize],
                 ConstraintExpr::Sum(children) => children
                     .iter()
@@ -1037,5 +1037,50 @@ mod tests {
                 ..complete
             }
         );
+    }
+
+    #[test]
+    fn degree_past_address_width_refused() {
+        let power = |degree: u128| {
+            let mut arena = ConstraintArena::new();
+            let cell = arena.alloc(ConstraintExpr::Cell(ProgramCell::current(0)));
+
+            let mut root = cell;
+            for bit in (0..degree.ilog2()).rev() {
+                root = arena.alloc(ConstraintExpr::Mul(root, root));
+
+                if (degree >> bit) & 1 == 1 {
+                    root = arena.alloc(ConstraintExpr::Mul(root, cell));
+                }
+            }
+
+            ConstraintAst::<F> {
+                arena,
+                roots: vec![root],
+                labels: vec![None],
+            }
+        };
+
+        let top = usize::MAX as u128;
+        let bound = "sumcheck degree exceeds the interpolation stack bound";
+
+        // Plain addition wraps top - 1 and top in the bound's two increments
+        // and top + 1 in a product; top squared is 1 modulo top + 1.
+        for degree in [top - 1, top, top + 1, top * top] {
+            let ast = power(degree);
+            let statics = TableStatics {
+                ast: &ast,
+                specs: &[],
+                fixed: &[],
+                boundary: &[],
+            };
+
+            assert_eq!(ast.max_degree() as u128, degree.min(top), "{degree}");
+
+            match TableShape::from_air(&TestFibProgram, &statics) {
+                Err(Error::Protocol { message, .. }) => assert_eq!(message, bound, "{degree}"),
+                other => panic!("{degree}: {other:?}"),
+            }
+        }
     }
 }

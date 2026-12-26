@@ -38,41 +38,54 @@ fn two_calls() -> FixedShape<F> {
     }
 }
 
-fn responder() -> ChipletDef<F> {
+fn responder(endpoints: usize) -> ChipletDef<F> {
     let mut cx = Circuit::<F>::new("OrderedResponder", ROWS).unwrap();
 
-    let value = cx.column(ColumnType::B32);
+    let values = cx.columns(endpoints, ColumnType::B32);
     let sel = cx.column(ColumnType::Bit);
 
     cx.fix(sel, two_calls());
 
-    let respond = service().respond(&[value.index()], sel.index()).unwrap();
+    for endpoint in 0..endpoints {
+        let respond = service()
+            .respond(&[values.at(endpoint).index()], sel.index())
+            .unwrap();
 
-    cx.bus(BUS, respond);
+        cx.bus(BUS, respond);
+    }
 
     ChipletDef::from_air(&cx.compile().unwrap()).unwrap()
 }
 
-fn host() -> CircuitProgram<F> {
+fn host(endpoints: usize) -> CircuitProgram<F> {
     let mut cx = Circuit::<F>::new("OrderedHost", ROWS).unwrap();
 
-    let value = cx.column(ColumnType::B32);
+    let values = cx.columns(endpoints, ColumnType::B32);
     let sel = cx.column(ColumnType::Bit);
 
     cx.fix(sel, two_calls());
-    cx.call(&service(), &[value], sel).unwrap();
-    cx.attach(responder());
+
+    for endpoint in 0..endpoints {
+        cx.call(&service(), &[values.at(endpoint)], sel).unwrap();
+    }
+
+    cx.attach(responder(endpoints));
 
     cx.compile().unwrap()
 }
 
-fn trace(values: [u32; 4]) -> ColumnTrace {
-    let layout = [ColumnType::B32, ColumnType::Bit];
+fn trace(values: &[[u32; 4]]) -> ColumnTrace {
+    let mut layout = vec![ColumnType::B32; values.len()];
+    layout.push(ColumnType::Bit);
+
     let mut tb = TraceBuilder::new(&layout, ROWS.trailing_zeros() as usize).unwrap();
 
-    for (row, value) in [0, 3, 4, 7].into_iter().zip(values) {
-        tb.set_b32(0, row, Block32(value)).unwrap();
-        tb.set_bit(1, row, Bit::ONE).unwrap();
+    for (call, row) in [0, 3, 4, 7].into_iter().enumerate() {
+        for (column, emitted) in values.iter().enumerate() {
+            tb.set_b32(column, row, Block32(emitted[call])).unwrap();
+        }
+
+        tb.set_bit(values.len(), row, Bit::ONE).unwrap();
     }
 
     tb.build()
@@ -84,7 +97,7 @@ fn rank_source(specs: &[(String, PermutationCheckSpec)]) -> Source {
 
 #[test]
 fn emit_rank_sides_survive_wire() {
-    let program = host();
+    let program = host(1);
     let instance = ProgramInstance::new(ROWS, vec![]);
 
     let bytes = serialize_bundle_header(&program, &instance, &Config::default()).unwrap();
@@ -106,13 +119,13 @@ fn emit_rank_sides_survive_wire() {
 
 #[test]
 fn preflight_pairs_calls_by_rank() {
-    let program = host();
-    let served = trace([11, 12, 21, 22]);
+    let program = host(1);
+    let served = trace(&[[11, 12, 21, 22]]);
 
     let report = |requested: [u32; 4]| {
         let instance = ProgramInstance::new(ROWS, vec![]);
         let witness =
-            ProgramWitness::<F>::new(trace(requested)).with_chiplets(vec![served.clone()]);
+            ProgramWitness::<F>::new(trace(&[requested])).with_chiplets(vec![served.clone()]);
 
         preflight(&program, &instance, &witness).unwrap()
     };
@@ -124,4 +137,35 @@ fn preflight_pairs_calls_by_rank() {
     assert_eq!(traded.bus_diagnostics.len(), 1);
     assert!(traded.bus_diagnostics[0].bus_imbalance);
     assert!(traded.bus_diagnostics[0].clock_collisions.is_empty());
+}
+
+#[test]
+fn shared_selector_ranks_survive_wire() {
+    let program = host(2);
+    let instance = ProgramInstance::new(ROWS, vec![]);
+
+    let bytes = serialize_bundle_header(&program, &instance, &Config::default()).unwrap();
+    let bundle: DeserializedBundle<F> = deserialize_bundle(&bytes).unwrap();
+    let restored = BundleProgram::from_bundle(&bundle);
+
+    assert_eq!(
+        program_id::<F, _>(&program).unwrap(),
+        program_id::<F, _>(&restored).unwrap()
+    );
+
+    let served = trace(&[[11, 12, 21, 22], [31, 32, 41, 42]]);
+
+    let report = |requested: &[[u32; 4]]| {
+        let witness =
+            ProgramWitness::<F>::new(trace(requested)).with_chiplets(vec![served.clone()]);
+
+        preflight(&restored, &instance, &witness).unwrap()
+    };
+
+    assert!(report(&[[11, 12, 21, 22], [31, 32, 41, 42]]).is_clean());
+
+    let traded = report(&[[11, 32, 21, 22], [31, 12, 41, 42]]);
+
+    assert_eq!(traded.bus_diagnostics.len(), 1);
+    assert!(traded.bus_diagnostics[0].bus_imbalance);
 }

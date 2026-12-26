@@ -430,7 +430,8 @@ def Pin.key (p : Pin) : ℕ × ℕ × Option ℕ :=
   (p.col, p.row, match p.target with | .publicInput i => some i | .constant _ => none)
 
 /-- `ConstraintAst::max_degree`, the largest degree of a root, where a cell has degree one, a constant degree zero,
-a product the sum of its factors' degrees and any other node the largest degree among its children. -/
+a product the sum of its factors' degrees and any other node the largest degree among its children.
+The code's sum saturates at `usize::MAX`, past every degree `TableShape::unleveled` admits. -/
 def maxDegree (ast : ConstraintAst GF256) : ℕ :=
   let degrees := ast.arena.foldl (fun (done : Array ℕ) e =>
     let d := fun i => done[i]?.getD 0

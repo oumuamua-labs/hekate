@@ -162,11 +162,18 @@ impl<H: Hasher> FixedTree<H> {
 
         let log_inv_rate = layout.log_inv_rate();
 
+        let mut owner = vec![None; layout.polys().len()];
+        for (table, pooled) in pool.tables().iter().enumerate() {
+            if let Some(poly) = pooled.fixed {
+                owner[poly] = Some(table);
+            }
+        }
+
         let mut members = Vec::with_capacity(tree.polys.len());
         let mut codes = Vec::with_capacity(tree.polys.len());
 
         for &poly in &tree.polys {
-            let Some(table) = pool.tables().iter().position(|t| t.fixed == Some(poly)) else {
+            let Some(table) = owner[poly] else {
                 return Err(unlike_pool());
             };
 
@@ -969,5 +976,72 @@ mod tests {
 
             assert_eq!(roots, alone);
         }
+    }
+
+    #[test]
+    fn root_binds_every_table() {
+        let wide_layout = [ColumnType::B32, ColumnType::B64];
+        let narrow_layout = [ColumnType::B32, ColumnType::B32];
+
+        let fixed = FixedBlocks {
+            columns: vec![1],
+            clocks: 0,
+        };
+
+        let wide = RingSwitchPlan::with_fixed(&wide_layout, None, 0, 0, &[false; 2], fixed.clone())
+            .unwrap();
+        let bare = RingSwitchPlan::new(&narrow_layout, None, 0, 0, &[false; 2]).unwrap();
+        let narrow =
+            RingSwitchPlan::with_fixed(&narrow_layout, None, 0, 0, &[false; 2], fixed).unwrap();
+
+        let tables = [(&wide, 5), (&bare, 4), (&narrow, 3)];
+        let pool = FoldPool::new(&tables, &config(MerkleArity::Two)).unwrap();
+
+        let code = |table: usize| {
+            pool.tables()[table]
+                .fixed
+                .map(|poly| pool.layout().polys()[poly].field)
+        };
+
+        assert_eq!(
+            [code(0), code(1), code(2)],
+            [Some(CodeField::B64), None, Some(CodeField::B32)]
+        );
+
+        let pin = |value: u32| {
+            [FixedColumn {
+                col_idx: 1,
+                shape: FixedShape::Periodic {
+                    period: 2,
+                    values: vec![F::from(value), F::ONE],
+                },
+            }]
+        };
+
+        let root = |wide_pin: u32, narrow_pin: u32| {
+            let (wide_pins, narrow_pins) = (pin(wide_pin), pin(narrow_pin));
+
+            let sources = [
+                (&wide_layout, &wide_pins[..]),
+                (&narrow_layout, &[][..]),
+                (&narrow_layout, &narrow_pins[..]),
+            ]
+            .map(|(layout, pins)| FixedSource {
+                layout,
+                expander: None,
+                pins,
+                clocks: &[],
+            });
+
+            FixedTree::<DefaultHasher>::root(&pool, &sources)
+                .unwrap()
+                .unwrap()
+        };
+
+        let base = root(7, 9);
+
+        assert_eq!(base, root(7, 9));
+        assert_ne!(base, root(8, 9));
+        assert_ne!(base, root(7, 10));
     }
 }

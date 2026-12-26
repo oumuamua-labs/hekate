@@ -5,6 +5,7 @@
 use alloc::boxed::Box;
 use alloc::collections::BTreeSet;
 use alloc::string::String;
+use flatbuffers::InvalidFlatbuffer;
 use hekate_core::errors::Error;
 
 mod field;
@@ -26,9 +27,9 @@ const MAX_TOTAL_LEAKED: usize = 64 * 1024;
 const APPARENT_SIZE_FACTOR: usize = 16;
 const APPARENT_SIZE_FLOOR: usize = 1 << 20;
 
-/// Per-decode leak budget, charged once per distinct
-/// label. Never shared across decodes: one client could
-/// fill a shared table and fail every later decode.
+/// Per-decode leak budget, charged once per distinct label.
+/// Never shared across decodes: one client could fill
+/// a shared table and fail every later decode.
 pub(crate) struct Interner {
     table: BTreeSet<&'static str>,
     leaked: usize,
@@ -88,6 +89,15 @@ pub(crate) fn verifier_opts(len: usize) -> flatbuffers::VerifierOptions {
     }
 }
 
+pub(crate) fn verifier_err(err: InvalidFlatbuffer, malformed: &'static str) -> Error {
+    wire_err(match err {
+        InvalidFlatbuffer::ApparentSizeTooLarge => "FlatBuffer exceeds the apparent size limit",
+        InvalidFlatbuffer::TooManyTables => "FlatBuffer exceeds the table limit",
+        InvalidFlatbuffer::DepthLimitReached => "FlatBuffer exceeds the depth limit",
+        _ => malformed,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +138,34 @@ mod tests {
         assert!(interner.intern(&format!("{:0>MAX_LABEL_LEN$}", 0)).is_ok());
         assert!(interner.intern("").is_ok());
         assert_eq!(interner.leaked, MAX_TOTAL_LEAKED);
+    }
+
+    #[test]
+    fn verifier_limit_messages() {
+        let limits = [
+            (
+                InvalidFlatbuffer::ApparentSizeTooLarge,
+                "FlatBuffer exceeds the apparent size limit",
+            ),
+            (
+                InvalidFlatbuffer::TooManyTables,
+                "FlatBuffer exceeds the table limit",
+            ),
+            (
+                InvalidFlatbuffer::DepthLimitReached,
+                "FlatBuffer exceeds the depth limit",
+            ),
+        ];
+
+        for (limit, message) in limits {
+            assert_eq!(verifier_err(limit, "malformed"), wire_err(message));
+        }
+
+        let other = InvalidFlatbuffer::RangeOutOfBounds {
+            range: 0..0,
+            error_trace: Default::default(),
+        };
+
+        assert_eq!(verifier_err(other, "malformed"), wire_err("malformed"));
     }
 }
