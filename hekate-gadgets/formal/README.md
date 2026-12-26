@@ -61,10 +61,12 @@ polynomials in the cells, and every cell they read as a bit must lie in
 a bit column. The pins hold that order and every other item the
 transcriptions cite, and they reopen the review of each one that changes.
 
-Two widths the code leaves unchecked enter the theorems as hypotheses.
-`schoolbookMul_eq` takes the layout's product width, which a caller
-multiplying by a one-bit value could undercut, and `modReduction_eq` a
-remainder no wider than the carry chain that adds it to the multiple.
+A caller reaches an atom only through the constructor that checks
+the shape of its cells, and each theorem takes that check as
+its hypothesis, a predicate such as `ChainShape` for `Chain::new`.
+An atom that runs another hands it widths its own constructor checked,
+and its proof derives the inner predicate. The predicates build no
+roots for the cross-check, and only the pins hold them to the code.
 
 The modmul theorems hold for any table that matches the transcription's
 in every field and in the values of its roots. `Cross.lean` checks that

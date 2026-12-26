@@ -100,7 +100,8 @@ def branches : List String :=
     "multiplier of one bit", "multiplier of several bits", "reduction", "packing"]
 
 /-- Roots of the test's calls with the branch each reaches, cells allocated in
-`Cells::new`'s order, and the count of cells they read as bits. -/
+`Cells::new`'s order, and the count of cells they read as bits.
+The reduction's scratch takes the widths of `ModReductionLayout::new`. -/
 def calls : List Root × List String × ℕ :=
   let n := operandWidth
   let times := mulConstLayout n factor
