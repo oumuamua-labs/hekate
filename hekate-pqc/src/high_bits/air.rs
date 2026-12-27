@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use alloc::vec::Vec;
+use hekate_core::errors::{self, Error};
 use hekate_gadgets::atoms::int_arith::{
-    add_carry_chain, borrow_out, mod_add, mul_const, range_check,
+    Chain, ModAdd, MulConst, RangeCheck, add_carry_chain, borrow_out, mod_add, mul_const,
+    range_check,
 };
 use hekate_math::TowerField;
 use hekate_program::constraint::builder::{ConstraintSystem, Expr};
@@ -17,7 +19,7 @@ pub(crate) fn constrain<F: TowerField>(
     cs: &ConstraintSystem<F>,
     params: &MlDsaParams,
     ly: &HighBitsLayout,
-) {
+) -> errors::Result<()> {
     let one = cs.one();
     let zero = cs.constant(F::ZERO);
 
@@ -40,36 +42,43 @@ pub(crate) fn constrain<F: TowerField>(
     let result_refs: Vec<&[Expr<'_, F>]> = mul_results.iter().map(Vec::as_slice).collect();
     let carry_refs: Vec<&[Expr<'_, F>]> = mul_carries.iter().map(Vec::as_slice).collect();
 
-    mul_const(cs, &r1u, &qxd, &result_refs, &carry_refs, 2 * gamma2);
+    mul_const(
+        cs,
+        &MulConst::new(&r1u, &qxd, &result_refs, &carry_refs, 2 * gamma2)?,
+    );
 
     let add_carry = bits(cs, ly.add_carry, width);
 
     add_carry_chain(
         cs,
-        &qxd,
-        &padded(&r0u, width, zero),
-        &padded(&w, width, zero),
-        &add_carry,
+        &Chain::new(
+            &qxd,
+            &padded(&r0u, width, zero)?,
+            &padded(&w, width, zero)?,
+            &add_carry,
+        )?,
     );
 
     cs.constrain(add_carry[width - 1]);
 
     range_check(
         cs,
-        &r0u,
-        &bits(cs, ly.rng_borrow, ly.r0_width - 1),
-        &[2 * gamma2],
+        &RangeCheck::new(
+            &r0u,
+            &bits(cs, ly.rng_borrow, ly.r0_width - 1),
+            &[2 * gamma2],
+        )?,
     );
 
     cs.constrain_named(
         "hb_w_range",
-        const_borrows(cs, Q - 1, &w, &bits(cs, ly.w_rng_borrow, W_BITS - 1)),
+        const_borrows(cs, Q - 1, &w, &bits(cs, ly.w_rng_borrow, W_BITS - 1))?,
     );
 
     let neg_borrow = bits(cs, ly.neg_borrow, ly.r0_width);
     let neg = neg_borrow[ly.r0_width - 1];
 
-    cs.constrain(neg + const_borrows(cs, gamma2, &r0u, &neg_borrow[..ly.r0_width - 1]));
+    cs.constrain(neg + const_borrows(cs, gamma2, &r0u, &neg_borrow[..ly.r0_width - 1])?);
 
     let r1p = bits(cs, ly.r1p, n);
     let inc = bits(cs, ly.inc, n - 1);
@@ -114,7 +123,10 @@ pub(crate) fn constrain<F: TowerField>(
     let w1 = bits(cs, ly.w1, n);
     let w1_add = ModAddExprs::new(cs, &ly.w1_add, &ly.add);
 
-    mod_add(cs, &r1p, &delta, &w1, &w1_add.witness(), &ly.add);
+    mod_add(
+        cs,
+        &ModAdd::new(&r1p, &delta, &w1, &w1_add.witness(), &ly.add)?,
+    );
 
     cs.constrain(cs.col(ly.hp.index()) + h * cs.col(ly.hpoly.index()));
     cs.constrain(cs.col(ly.hm.index()) + h * cs.col(ly.pos.index()));
@@ -147,6 +159,8 @@ pub(crate) fn constrain<F: TowerField>(
     for k in ly.num_bits..ly.num_packed * 32 {
         cs.constrain(cs.col(k));
     }
+
+    Ok(())
 }
 
 fn const_borrows<'a, F: TowerField>(
@@ -154,10 +168,26 @@ fn const_borrows<'a, F: TowerField>(
     minuend: u32,
     value: &[Expr<'a, F>],
     borrows: &[Expr<'a, F>],
-) -> Expr<'a, F> {
-    let bit = |k: usize| match (minuend >> k) & 1 {
-        1 => cs.one(),
-        _ => cs.constant(F::ZERO),
+) -> errors::Result<Expr<'a, F>> {
+    let n = value.len();
+
+    if borrows.len() + 1 != n {
+        return Err(Error::Protocol {
+            protocol: "high_bits_chiplet",
+            message: "const_borrows takes n - 1 borrows for n value bits",
+        });
+    }
+
+    if n < 32 && minuend >> n != 0 {
+        return Err(Error::Protocol {
+            protocol: "high_bits_chiplet",
+            message: "const_borrows takes minuend below 2^n for n value bits",
+        });
+    }
+
+    let bit = |k: usize| match k < 32 && (minuend >> k) & 1 == 1 {
+        true => cs.one(),
+        false => cs.constant(F::ZERO),
     };
 
     let mut borrow_in = None;
@@ -167,7 +197,38 @@ fn const_borrows<'a, F: TowerField>(
         borrow_in = Some(b);
     }
 
-    let top = value.len() - 1;
+    let top = n - 1;
 
-    borrow_out(cs, bit(top), value[top], borrow_in)
+    Ok(borrow_out(cs, bit(top), value[top], borrow_in))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hekate_math::Block128;
+
+    type F = Block128;
+
+    #[test]
+    fn const_borrows_rejects_wrong_shapes() {
+        let cs = ConstraintSystem::<F>::new();
+
+        let n = 4;
+        let value = bits(&cs, 0, n);
+        let borrows = bits(&cs, n, n);
+        let top = (1 << n) - 1;
+
+        assert!(const_borrows(&cs, top, &value, &borrows[..n - 1]).is_ok());
+
+        for count in [n - 2, n] {
+            assert!(
+                const_borrows(&cs, top, &value, &borrows[..count]).is_err(),
+                "{count}"
+            );
+        }
+
+        assert!(const_borrows(&cs, top >> 1, &value[..n - 1], &borrows[..n - 1]).is_err());
+        assert!(const_borrows(&cs, top, &[], &[]).is_err());
+        assert!(const_borrows(&cs, top + 1, &value, &borrows[..n - 1]).is_err());
+    }
 }

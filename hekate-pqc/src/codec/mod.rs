@@ -578,7 +578,7 @@ where
             }
         }
 
-        air::constrain(cx.cs(), &kinds, &layout);
+        air::constrain(cx.cs(), &kinds, &layout)?;
 
         let program = cx.compile()?;
 

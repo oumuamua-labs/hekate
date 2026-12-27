@@ -361,9 +361,9 @@ dependencies = [
 
 [[package]]
 name = "hekate-math"
-version = "0.13.0"
+version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41d7364594b9aa3cc5fc67429c71bea7ea20828ca7164b1c5bf72170fcb4aa38"
+checksum = "02d15b2bc9957d7e5412ca544f2997bbf3e4ca71034d423531e7fc1736a570d0"
 dependencies = [
  "serde",
  "zeroize",

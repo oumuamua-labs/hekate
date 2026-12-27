@@ -13,9 +13,8 @@ public import HekateGadgets.IntArith.Range
 The PQC tables compute modulo primes with the `int_arith` atoms `mod_add` and `mod_reduction`,
 and any wrong result their roots admitted would pass through accepted proofs. On bit cells,
 vanishing roots force `r = (a + b) mod m` (`modAdd_eq`) and `product = quotient · m + remainder`
-with `remainder < m` (`modReduction_eq`). The second theorem takes the widths of the code's
-layout and assumes its carry chain is at least as wide as the remainder, which the code leaves
-unchecked.
+with `remainder < m` (`modReduction_eq`). Each theorem holds at every shape its atom's
+constructor accepts, `ModAddShape` and `ModReductionShape`.
 -/
 
 @[expose] public section
@@ -70,6 +69,37 @@ def modReduction (product quotient remainder qm : List R)
     [carries.getLastD 0] ++ rangeCheck remainder rangeBorrow [modulus]
 
 end Transcription
+
+/-- `hekate_gadgets::atoms::int_arith::ModAddLayout::new`, the check that the
+modulus in `u32` limbs is nonzero and has no bit set at position `n` or above. -/
+structure ModAddLayoutShape (n : ℕ) (limbs : List ℕ) : Prop where
+  modulus32 : ∀ l ∈ limbs, l < 2 ^ 32
+  narrow : (List.range' n (32 * limbs.length - n)).any (limbBit limbs) = false
+  nonzero : ∃ l ∈ limbs, l ≠ 0
+
+/-- `hekate_gadgets::atoms::int_arith::ModAdd::new`, the check that operands, result,
+carries and borrows have the width of the layout, and the range borrows one cell fewer. -/
+structure ModAddShape {R : Type*} (a b r carry borrow rangeBorrow : List R)
+    (limbs : List ℕ) : Prop where
+  layout : ModAddLayoutShape a.length limbs
+  operand : b.length = a.length
+  result : r.length = a.length
+  carries : carry.length = a.length
+  borrows : borrow.length = a.length
+  rangeBorrows : rangeBorrow.length + 1 = a.length
+
+/-- `hekate_gadgets::atoms::int_arith::ModReduction::new`, the check that the `u32` modulus is
+nonzero, its multiple fits `MulConstShape`, and carries and range borrows fit the operands. -/
+structure ModReductionShape {R : Type*} (product quotient remainder qm : List R)
+    (mulResults mulCarries : List (List R)) (carries rangeBorrow : List R) (modulus : ℕ) :
+    Prop where
+  modulus32 : modulus < 2 ^ 32
+  nonzero : modulus ≠ 0
+  multiple : MulConstShape quotient qm mulResults mulCarries modulus
+  productWidth : product.length ≤ carries.length
+  multipleWidth : qm.length ≤ carries.length
+  remainderWidth : remainder.length ≤ carries.length
+  borrows : rangeBorrow.length + 1 = remainder.length
 
 /-! ## Modular addition -/
 
@@ -164,12 +194,16 @@ theorem eq_mod_of_add {s r f m : ℕ} (hf : f ≤ 1) (h : s = r + f * m) (hr : r
 /-- On bits, vanishing roots of `mod_add` make every result cell a bit and the result the
 operands' sum modulo any modulus `ModAddLayout::new` admits, nonzero and below `2ⁿ`. -/
 theorem modAdd_eq {a b r carry borrow rangeBorrow : List GF256} {flag : GF256}
-    {limbs : List ℕ} (hlimbs : ∀ l ∈ limbs, l < 2 ^ 32) (hpos : 0 < limbsValue limbs)
-    (hm : limbsValue limbs < 2 ^ a.length) (hb : b.length = a.length)
-    (hr : r.length = a.length) (hc : carry.length = a.length) (hw : borrow.length = a.length)
-    (hrb : rangeBorrow.length + 1 = a.length) (ha : ∀ x ∈ a, IsBit x) (hbb : ∀ x ∈ b, IsBit x)
-    (hf : IsBit flag) (hroots : ∀ y ∈ modAdd a b r carry borrow flag rangeBorrow limbs, y = 0) :
+    {limbs : List ℕ} (hshape : ModAddShape a b r carry borrow rangeBorrow limbs)
+    (ha : ∀ x ∈ a, IsBit x) (hbb : ∀ x ∈ b, IsBit x) (hf : IsBit flag)
+    (hroots : ∀ y ∈ modAdd a b r carry borrow flag rangeBorrow limbs, y = 0) :
     (∀ x ∈ r, IsBit x) ∧ value r = (value a + value b) % limbsValue limbs := by
+  obtain ⟨⟨hlimbs, hnarrow, hnonzero⟩, hb, hr, hc, hw, hrb⟩ := hshape
+  have hpos := limbsValue_pos hnonzero
+  have hm : limbsValue limbs < 2 ^ a.length := by
+    have hwide := vacuous_eq hlimbs a.length
+    rw [hnarrow] at hwide
+    exact not_le.mp (of_decide_eq_false hwide.symm)
   have hn : 0 < a.length := by
     rcases Nat.eq_zero_or_pos a.length with h | h
     · rw [h, pow_zero] at hm
@@ -182,43 +216,40 @@ theorem modAdd_eq {a b r carry borrow rangeBorrow : List GF256} {flag : GF256}
   obtain ⟨⟨⟨hcarry, hsub⟩, hlast⟩, hrange⟩ := hroots
   have hsums := length_sumBits none a b (c0 :: cs) hb hc
   obtain ⟨hsbits, -, hadd⟩ :=
-    chain_add (cin := none) trivial hb hsums hc ha hbb (chain_of_carryRoots hcarry)
+    chain_add (cin := none) trivial ⟨hb, hsums, hc⟩ ha hbb (chain_of_carryRoots hcarry)
   obtain ⟨hrbits, -, hsubeq⟩ := chain_sub (win := none) trivial
-    (by rw [hsums, flagBits, List.length_map, List.length_range]) (by rw [hsums, hr])
-    (by rw [hsums, hw]) hsbits (isBit_flagBits hf limbs a.length) hsub
+    ⟨by rw [hsums, flagBits, List.length_map, List.length_range], by rw [hsums, hr],
+      by rw [hsums, hw]⟩ hsbits (isBit_flagBits hf limbs a.length) hsub
   rw [hsums, value_flagBits hf hlimbs hm] at hsubeq
   have hcw : inVal (lastCarry none (c0 :: cs)) = inVal (lastCarry none (w0 :: ws)) := by
     rw [inVal_lastCarry_cons, inVal_lastCarry_cons, eq_of_add_eq_zero hlast]
   rw [hcw] at hadd
   have h0 : inVal (none : Option GF256) = 0 := rfl
-  have hlt := rangeCheck_lt hlimbs hpos (by rw [hrb, hr]) hrbits hrange
+  have hlt := rangeCheck_lt ⟨hlimbs, hnonzero, by rw [hrb, hr]⟩ hrbits hrange
   exact ⟨hrbits, eq_mod_of_add (toNat_le_one hf) (by omega) hlt⟩
 
 /-! ## Modular reduction -/
 
 /-- On bits, vanishing roots of `mod_reduction` make the product the quotient times the modulus
-plus a remainder below the modulus, at the widths `int_arith::mod_reduction_scratch_count` gives. -/
+plus a remainder below the modulus, at every shape `ModReduction::new` accepts. -/
 theorem modReduction_eq {product quotient remainder qm carries rangeBorrow : List GF256}
-    {mulResults mulCarries : List (List GF256)} {modulus : ℕ} (hpos : 0 < modulus)
-    (h32 : modulus < 2 ^ 32) (hq : ∀ x ∈ quotient, IsBit x) (hrem : ∀ x ∈ remainder, IsBit x)
-    (hqm : qm.length = (mulConstLayout quotient.length modulus).resultWidth)
-    (hres : mulResults.length = (mulConstLayout quotient.length modulus).scratchResultWidths.length)
-    (hcar : mulCarries.map List.length =
-      (mulConstLayout quotient.length modulus).scratchCarryWidths)
-    (hwp : product.length ≤ carries.length) (hwq : qm.length ≤ carries.length)
-    (hwr : remainder.length ≤ carries.length) (hrb : rangeBorrow.length + 1 = remainder.length)
+    {mulResults mulCarries : List (List GF256)} {modulus : ℕ}
+    (hshape : ModReductionShape product quotient remainder qm mulResults mulCarries carries
+      rangeBorrow modulus)
+    (hq : ∀ x ∈ quotient, IsBit x) (hrem : ∀ x ∈ remainder, IsBit x)
     (hroots : ∀ y ∈ modReduction product quotient remainder qm mulResults mulCarries carries
       rangeBorrow modulus, y = 0) :
     (∀ x ∈ product, IsBit x) ∧ value product = value quotient * modulus + value remainder ∧
       value remainder < modulus := by
+  obtain ⟨h32, hnonzero, hmultiple, hwp, hwq, hwr, hrb⟩ := hshape
   obtain ⟨c0, cs, rfl⟩ := List.exists_cons_of_length_pos (by omega : 0 < carries.length)
   simp only [modReduction, List.mem_append, List.mem_singleton, or_imp, forall_and,
     forall_eq] at hroots
   obtain ⟨⟨⟨hmul, hchain⟩, hlast⟩, hrange⟩ := hroots
-  obtain ⟨hqmbits, hqmval⟩ := mulConst_eq hq hqm hres hcar hmul
+  obtain ⟨hqmbits, hqmval⟩ := mulConst_eq hq hmultiple hmul
   obtain ⟨hpbits, -, hadd⟩ := chain_add (cin := none) trivial
-    (by rw [length_padTo, length_padTo]) (by rw [length_padTo, length_padTo])
-    (by rw [length_padTo]) (isBit_padTo hqmbits _) (isBit_padTo hrem _) hchain
+    ⟨by rw [length_padTo, length_padTo], by rw [length_padTo, length_padTo],
+      by rw [length_padTo]⟩ (isBit_padTo hqmbits _) (isBit_padTo hrem _) hchain
   have hdrop : ∀ y ∈ product.drop (c0 :: cs).length, y = 0 := by
     rw [List.drop_eq_nil_of_le hwp]
     exact fun _ hy => absurd hy List.not_mem_nil
@@ -231,8 +262,8 @@ theorem modReduction_eq {product quotient remainder qm carries rangeBorrow : Lis
     rw [inVal_lastCarry_cons, hlast, toNat_zero]
   rw [hl, mul_zero] at hadd
   have h0 : inVal (none : Option GF256) = 0 := rfl
-  have hlt := rangeCheck_lt (limbs := [modulus]) (by simpa using h32)
-    (by simpa [limbsValue] using hpos) hrb hrem hrange
+  have hlt := rangeCheck_lt (limbs := [modulus])
+    ⟨by simpa using h32, ⟨modulus, List.mem_singleton_self modulus, hnonzero⟩, hrb⟩ hrem hrange
   simp only [limbsValue, mul_zero, add_zero] at hlt
   exact ⟨isBit_of_padTo hpbits hdrop, by omega, hlt⟩
 

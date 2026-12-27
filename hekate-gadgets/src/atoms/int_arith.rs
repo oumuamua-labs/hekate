@@ -14,6 +14,73 @@ use hekate_core::errors::{self, Error};
 use hekate_math::TowerField;
 use hekate_program::constraint::builder::{ConstraintSystem, Expr};
 
+/// Operands, result and carries of one `add_carry_chain`
+/// or `sub_borrow_chain` call, all slices of one width.
+pub struct Chain<'a, 'b, F: TowerField> {
+    a: &'b [Expr<'a, F>],
+    b: &'b [Expr<'a, F>],
+    result: &'b [Expr<'a, F>],
+    carry: &'b [Expr<'a, F>],
+}
+
+impl<'a, 'b, F: TowerField> Chain<'a, 'b, F> {
+    /// Builds the chain when `b`, `result` and `carry` are each as wide as `a`.
+    pub fn new(
+        a: &'b [Expr<'a, F>],
+        b: &'b [Expr<'a, F>],
+        result: &'b [Expr<'a, F>],
+        carry: &'b [Expr<'a, F>],
+    ) -> errors::Result<Self> {
+        let n = a.len();
+
+        require(b.len() == n, "chain takes operands of one width")?;
+        require(
+            result.len() == n,
+            "chain takes result as wide as its operands",
+        )?;
+        require(carry.len() == n, "chain takes one carry per operand bit")?;
+
+        Ok(Self {
+            a,
+            b,
+            result,
+            carry,
+        })
+    }
+}
+
+/// Value bits, borrows and nonzero bound of one `range_check` call.
+pub struct RangeCheck<'a, 'b, F: TowerField> {
+    value: &'b [Expr<'a, F>],
+    borrow: &'b [Expr<'a, F>],
+    bound: &'b [u32],
+}
+
+impl<'a, 'b, F: TowerField> RangeCheck<'a, 'b, F> {
+    /// Pairs `n` value bits with `n - 1` borrows under `bound`,
+    /// which is nonzero and in little-endian 32-bit limbs.
+    pub fn new(
+        value: &'b [Expr<'a, F>],
+        borrow: &'b [Expr<'a, F>],
+        bound: &'b [u32],
+    ) -> errors::Result<Self> {
+        require(
+            bound.iter().any(|&limb| limb != 0),
+            "range_check takes nonzero bound",
+        )?;
+        require(
+            borrow.len() + 1 == value.len(),
+            "range_check takes n - 1 borrows for n value bits",
+        )?;
+
+        Ok(Self {
+            value,
+            borrow,
+            bound,
+        })
+    }
+}
+
 /// Signed digit `±2^shift` of a non-adjacent form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NafDigit {
@@ -30,6 +97,54 @@ pub struct MulConstLayout {
     pub result_width: usize,
 }
 
+/// Operand, result and scratch of one `mul_const` call,
+/// with the layout its constant and operand width give.
+pub struct MulConst<'a, 'b, F: TowerField> {
+    operand: &'b [Expr<'a, F>],
+    result: &'b [Expr<'a, F>],
+    scratch_results: &'b [&'b [Expr<'a, F>]],
+    scratch_carries: &'b [&'b [Expr<'a, F>]],
+    layout: MulConstLayout,
+}
+
+impl<'a, 'b, F: TowerField> MulConst<'a, 'b, F> {
+    /// Lays out `operand · constant` by `mul_const_scratch_widths`
+    /// and checks result width, scratch count and carry widths.
+    pub fn new(
+        operand: &'b [Expr<'a, F>],
+        result: &'b [Expr<'a, F>],
+        scratch_results: &'b [&'b [Expr<'a, F>]],
+        scratch_carries: &'b [&'b [Expr<'a, F>]],
+        constant: u32,
+    ) -> errors::Result<Self> {
+        let layout = mul_const_scratch_widths(operand.len(), constant);
+
+        require(
+            result.len() == layout.result_width,
+            "mul_const takes result of its layout's width",
+        )?;
+        require(
+            scratch_results.len() == layout.scratch_result_widths.len(),
+            "mul_const takes one scratch result per layout width",
+        )?;
+        require(
+            scratch_carries
+                .iter()
+                .map(|carry| carry.len())
+                .eq(layout.scratch_carry_widths.iter().copied()),
+            "mul_const takes scratch carries of its layout's widths",
+        )?;
+
+        Ok(Self {
+            operand,
+            result,
+            scratch_results,
+            scratch_carries,
+            layout,
+        })
+    }
+}
+
 /// Layout for modular reduction scratch allocation.
 #[derive(Clone, Debug)]
 pub struct ModReductionLayout {
@@ -37,6 +152,30 @@ pub struct ModReductionLayout {
     pub quot_x_mod_width: usize,
     pub add_carry_width: usize,
     pub range_borrow_width: usize,
+}
+
+impl ModReductionLayout {
+    /// Sizes `mod_reduction` of `product_width`-bit product by nonzero
+    /// `modulus`, quotient and remainder `quotient_width` bits each.
+    pub fn new(quotient_width: usize, product_width: usize, modulus: u32) -> errors::Result<Self> {
+        require(modulus != 0, "mod_reduction takes nonzero modulus")?;
+        require(
+            quotient_width > 0,
+            "mod_reduction takes quotient of nonzero width",
+        )?;
+
+        let mul_layout = mul_const_scratch_widths(quotient_width, modulus);
+        let quot_x_mod_width = mul_layout.result_width;
+        let add_carry_width = product_width.max(quot_x_mod_width);
+        let range_borrow_width = quotient_width - 1;
+
+        Ok(Self {
+            mul_layout,
+            quot_x_mod_width,
+            add_carry_width,
+            range_borrow_width,
+        })
+    }
 }
 
 /// Witness columns for modular reduction.
@@ -48,6 +187,67 @@ pub struct ModReductionWitness<'a, 'b, F: TowerField> {
     pub range_borrow_bits: &'b [Expr<'a, F>],
 }
 
+/// Product, quotient, remainder and scratch of
+/// one `mod_reduction` call under nonzero modulus.
+pub struct ModReduction<'a, 'b, F: TowerField> {
+    product: &'b [Expr<'a, F>],
+    remainder: &'b [Expr<'a, F>],
+    multiple: MulConst<'a, 'b, F>,
+    add_carry: &'b [Expr<'a, F>],
+    range_borrow: &'b [Expr<'a, F>],
+    modulus: u32,
+}
+
+impl<'a, 'b, F: TowerField> ModReduction<'a, 'b, F> {
+    /// Assembles the reduction of `product` by nonzero `modulus`,
+    /// accepting `scratch` sized by `ModReductionLayout`.
+    pub fn new(
+        product: &'b [Expr<'a, F>],
+        quotient: &'b [Expr<'a, F>],
+        remainder: &'b [Expr<'a, F>],
+        scratch: &ModReductionWitness<'a, 'b, F>,
+        modulus: u32,
+    ) -> errors::Result<Self> {
+        require(modulus != 0, "mod_reduction takes nonzero modulus")?;
+
+        let multiple = MulConst::new(
+            quotient,
+            scratch.quot_x_mod_bits,
+            scratch.mul_scratch_results,
+            scratch.mul_scratch_carries,
+            modulus,
+        )?;
+
+        let width = scratch.add_carry_bits.len();
+
+        require(
+            product.len() <= width,
+            "mod_reduction takes product no wider than add_carry_bits",
+        )?;
+        require(
+            scratch.quot_x_mod_bits.len() <= width,
+            "mod_reduction takes quot_x_mod_bits no wider than add_carry_bits",
+        )?;
+        require(
+            remainder.len() <= width,
+            "mod_reduction takes remainder no wider than add_carry_bits",
+        )?;
+        require(
+            scratch.range_borrow_bits.len() + 1 == remainder.len(),
+            "mod_reduction takes n - 1 range borrows for n remainder bits",
+        )?;
+
+        Ok(Self {
+            product,
+            remainder,
+            multiple,
+            add_carry: scratch.add_carry_bits,
+            range_borrow: scratch.range_borrow_bits,
+            modulus,
+        })
+    }
+}
+
 /// Layout for schoolbook multiplication scratch allocation.
 #[derive(Clone, Debug)]
 pub struct SchoolbookMulLayout {
@@ -57,11 +257,99 @@ pub struct SchoolbookMulLayout {
     pub product_width: usize,
 }
 
+impl SchoolbookMulLayout {
+    /// Sizes `schoolbook_mul` on operands of `a_width` and `b_width` bits.
+    pub fn new(a_width: usize, b_width: usize) -> errors::Result<Self> {
+        require(
+            a_width > 0 && b_width > 0,
+            "schoolbook_mul takes operands of nonzero width",
+        )?;
+
+        let product_width = a_width + b_width;
+        let pp0_width = a_width;
+
+        let carry_widths: Vec<usize> = stage_widths(a_width, b_width).collect();
+        let sum_widths: Vec<usize> = carry_widths[..carry_widths.len().saturating_sub(1)].to_vec();
+
+        Ok(Self {
+            pp0_width,
+            sum_widths,
+            carry_widths,
+            product_width,
+        })
+    }
+}
+
 /// Witness columns for schoolbook multiplication.
 pub struct SchoolbookMulWitness<'a, 'b, F: TowerField> {
     pub pp0: &'b [Expr<'a, F>],
     pub sums: &'b [&'b [Expr<'a, F>]],
     pub carries: &'b [&'b [Expr<'a, F>]],
+}
+
+/// Operands, product and scratch of one `schoolbook_mul`
+/// call, at the widths `SchoolbookMulLayout` gives them.
+pub struct SchoolbookMul<'a, 'b, F: TowerField> {
+    a: &'b [Expr<'a, F>],
+    b: &'b [Expr<'a, F>],
+    product: &'b [Expr<'a, F>],
+    pp0: &'b [Expr<'a, F>],
+    sums: &'b [&'b [Expr<'a, F>]],
+    carries: &'b [&'b [Expr<'a, F>]],
+}
+
+impl<'a, 'b, F: TowerField> SchoolbookMul<'a, 'b, F> {
+    /// Matches `product` and `scratch` to the `SchoolbookMulLayout`
+    /// of `a` and `b`, two operands of at least one bit each.
+    pub fn new(
+        a: &'b [Expr<'a, F>],
+        b: &'b [Expr<'a, F>],
+        product: &'b [Expr<'a, F>],
+        scratch: &SchoolbookMulWitness<'a, 'b, F>,
+    ) -> errors::Result<Self> {
+        let (a_width, b_width) = (a.len(), b.len());
+
+        require(
+            a_width > 0 && b_width > 0,
+            "schoolbook_mul takes operands of nonzero width",
+        )?;
+        require(
+            scratch.pp0.len() == a_width,
+            "schoolbook_mul takes pp0 as wide as its first operand",
+        )?;
+
+        let stages = stage_widths(a_width, b_width);
+
+        require(
+            scratch
+                .carries
+                .iter()
+                .map(|carry| carry.len())
+                .eq(stages.clone()),
+            "schoolbook_mul takes carries of its layout's widths",
+        )?;
+        require(
+            scratch
+                .sums
+                .iter()
+                .map(|sum| sum.len())
+                .eq(stages.take(b_width.saturating_sub(2))),
+            "schoolbook_mul takes sums of its layout's widths",
+        )?;
+        require(
+            product.len() == a_width + b_width,
+            "schoolbook_mul takes product as wide as both operands together",
+        )?;
+
+        Ok(Self {
+            a,
+            b,
+            product,
+            pp0: scratch.pp0,
+            sums: scratch.sums,
+            carries: scratch.carries,
+        })
+    }
 }
 
 /// Witness columns for modular addition.
@@ -92,12 +380,10 @@ impl ModAddLayout {
     pub fn new(width: usize, modulus: &[u32]) -> errors::Result<Self> {
         let wide = (width..32 * modulus.len()).any(|k| limb_bit(modulus, k) == 1);
 
-        if wide || modulus.iter().all(|&limb| limb == 0) {
-            return Err(Error::Protocol {
-                protocol: "int_arith",
-                message: "mod_add takes nonzero modulus below 2^n for n-bit operands",
-            });
-        }
+        require(
+            !wide && modulus.iter().any(|&limb| limb != 0),
+            "mod_add takes nonzero modulus below 2^n for n-bit operands",
+        )?;
 
         Ok(Self {
             carry_width: width,
@@ -106,6 +392,80 @@ impl ModAddLayout {
             width,
             modulus: modulus.to_vec(),
         })
+    }
+}
+
+/// Operands, result and scratch of one `mod_add` call,
+/// at the width and under the modulus of its `ModAddLayout`.
+pub struct ModAdd<'a, 'b, F: TowerField> {
+    a: &'b [Expr<'a, F>],
+    b: &'b [Expr<'a, F>],
+    result: &'b [Expr<'a, F>],
+    carry: &'b [Expr<'a, F>],
+    borrow: &'b [Expr<'a, F>],
+    flag: Expr<'a, F>,
+    range_borrow: &'b [Expr<'a, F>],
+    modulus: &'b [u32],
+}
+
+impl<'a, 'b, F: TowerField> ModAdd<'a, 'b, F> {
+    /// Fits `a`, `b`, `result` and `scratch` to the widths
+    /// of `layout` and takes the modulus it checked.
+    pub fn new(
+        a: &'b [Expr<'a, F>],
+        b: &'b [Expr<'a, F>],
+        result: &'b [Expr<'a, F>],
+        scratch: &ModAddWitness<'a, 'b, F>,
+        layout: &'b ModAddLayout,
+    ) -> errors::Result<Self> {
+        let n = layout.width;
+
+        require(
+            a.len() == n && b.len() == n,
+            "mod_add takes operands of its layout's width",
+        )?;
+        require(
+            result.len() == n,
+            "mod_add takes result as wide as its operands",
+        )?;
+        require(
+            scratch.carry.len() == n,
+            "mod_add takes one carry per operand bit",
+        )?;
+        require(
+            scratch.borrow.len() == n,
+            "mod_add takes one borrow per operand bit",
+        )?;
+        require(
+            scratch.range_borrow.len() + 1 == n,
+            "mod_add takes n - 1 range borrows for n result bits",
+        )?;
+
+        Ok(Self {
+            a,
+            b,
+            result,
+            carry: scratch.carry,
+            borrow: scratch.borrow,
+            flag: scratch.flag,
+            range_borrow: scratch.range_borrow,
+            modulus: &layout.modulus,
+        })
+    }
+}
+
+/// Word cell and the bits `bit_packing` sums into it, 64 at most.
+pub struct BitPacking<'a, 'b, F: TowerField> {
+    word: Expr<'a, F>,
+    bits: &'b [Expr<'a, F>],
+}
+
+impl<'a, 'b, F: TowerField> BitPacking<'a, 'b, F> {
+    /// Ties `word` to at most 64 `bits`, lowest bit first.
+    pub fn new(word: Expr<'a, F>, bits: &'b [Expr<'a, F>]) -> errors::Result<Self> {
+        require(bits.len() <= 64, "bit_packing takes 64 bits at most")?;
+
+        Ok(Self { word, bits })
     }
 }
 
@@ -139,83 +499,41 @@ pub fn borrow_out<'a, F: TowerField>(
 }
 
 /// Constrain n-bit addition `a + b = result`.
-/// `carry_bits[k]` is the carry out of position k;
-/// `carry_bits[n-1]` is the overflow, left to the caller.
-pub fn add_carry_chain<'a, F: TowerField>(
-    cs: &'a ConstraintSystem<F>,
-    a_bits: &[Expr<'a, F>],
-    b_bits: &[Expr<'a, F>],
-    result_bits: &[Expr<'a, F>],
-    carry_bits: &[Expr<'a, F>],
-) {
-    chain(cs, None, a_bits, b_bits, result_bits, carry_bits, false);
+/// `carry[k]` is the carry out of position k;
+/// `carry[n-1]` is the overflow, left to the caller.
+pub fn add_carry_chain<'a, F: TowerField>(cs: &'a ConstraintSystem<F>, shape: &Chain<'a, '_, F>) {
+    chain(cs, None, shape, false);
 }
 
 /// `add_carry_chain` with `carry_in` feeding position 0.
 pub fn add_carry_chain_with_carry_in<'a, F: TowerField>(
     cs: &'a ConstraintSystem<F>,
     carry_in: Expr<'a, F>,
-    a_bits: &[Expr<'a, F>],
-    b_bits: &[Expr<'a, F>],
-    result_bits: &[Expr<'a, F>],
-    carry_bits: &[Expr<'a, F>],
+    shape: &Chain<'a, '_, F>,
 ) {
-    chain(
-        cs,
-        Some(carry_in),
-        a_bits,
-        b_bits,
-        result_bits,
-        carry_bits,
-        false,
-    );
+    chain(cs, Some(carry_in), shape, false);
 }
 
 /// Constrain n-bit subtraction `a - b = result`.
-/// `borrow_bits[k]` is the borrow out of position k;
-/// `borrow_bits[n-1] = 1` means `a < b`, left to the caller.
-pub fn sub_borrow_chain<'a, F: TowerField>(
-    cs: &'a ConstraintSystem<F>,
-    a_bits: &[Expr<'a, F>],
-    b_bits: &[Expr<'a, F>],
-    result_bits: &[Expr<'a, F>],
-    borrow_bits: &[Expr<'a, F>],
-) {
-    chain(cs, None, a_bits, b_bits, result_bits, borrow_bits, true);
+/// `carry[k]` is the borrow out of position k;
+/// `carry[n-1] = 1` means `a < b`, left to the caller.
+pub fn sub_borrow_chain<'a, F: TowerField>(cs: &'a ConstraintSystem<F>, shape: &Chain<'a, '_, F>) {
+    chain(cs, None, shape, true);
 }
 
 /// Constrain `value < bound`, `bound` in little-endian 32-bit limbs, as
-/// the borrow chain of `min(bound, 2^n) - 1 - value`: `borrow_bits` holds
+/// the borrow chain of `min(bound, 2^n) - 1 - value`: `borrow` holds
 /// the borrows out of positions `0..n-1`, the last one is the root.
-///
-/// # Panics
-/// `bound` is zero, or `borrow_bits.len() != n - 1`.
-pub fn range_check<'a, F: TowerField>(
-    cs: &'a ConstraintSystem<F>,
-    value_bits: &[Expr<'a, F>],
-    borrow_bits: &[Expr<'a, F>],
-    bound: &[u32],
-) {
-    let n = value_bits.len();
-
-    assert!(
-        bound.iter().any(|&limb| limb != 0),
-        "range_check: bound must be > 0"
-    );
-    assert_eq!(
-        borrow_bits.len(),
-        n - 1,
-        "range_check: borrow_bits length {} != n-1 ({})",
-        borrow_bits.len(),
-        n - 1
-    );
+pub fn range_check<'a, F: TowerField>(cs: &'a ConstraintSystem<F>, shape: &RangeCheck<'a, '_, F>) {
+    let n = shape.value.len();
+    let bound = shape.bound;
 
     let vacuous = (n..32 * bound.len()).any(|k| limb_bit(bound, k) == 1);
 
     let mut below_zero = true;
     let mut borrow_in: Option<Expr<'a, F>> = None;
 
-    for (k, &v) in value_bits.iter().enumerate() {
+    for (k, &v) in shape.value.iter().enumerate() {
         let bit = limb_bit(bound, k);
         let minuend_bit = match vacuous {
             true => 1,
@@ -231,7 +549,7 @@ pub fn range_check<'a, F: TowerField>(
 
         let out = borrow_out(cs, minuend, v, borrow_in);
 
-        match borrow_bits.get(k) {
+        match shape.borrow.get(k) {
             Some(&w) => {
                 cs.constrain(w + out);
 
@@ -244,29 +562,13 @@ pub fn range_check<'a, F: TowerField>(
 
 /// Constrain `result = operand * constant` as a cascade
 /// over the signed digits of `constant`, high to low.
-pub fn mul_const<'a, F: TowerField>(
-    cs: &'a ConstraintSystem<F>,
-    operand_bits: &[Expr<'a, F>],
-    result_bits: &[Expr<'a, F>],
-    scratch_results: &[&[Expr<'a, F>]],
-    scratch_carries: &[&[Expr<'a, F>]],
-    constant: u32,
-) {
-    let n = operand_bits.len();
-    let layout = mul_const_scratch_widths(n, constant);
-    let digits = &layout.digits;
+pub fn mul_const<'a, F: TowerField>(cs: &'a ConstraintSystem<F>, shape: &MulConst<'a, '_, F>) {
+    let n = shape.operand.len();
+    let digits = &shape.layout.digits;
     let m = digits.len();
 
-    assert_eq!(
-        result_bits.len(),
-        layout.result_width,
-        "mul_const: result_bits length {} != {}",
-        result_bits.len(),
-        layout.result_width
-    );
-
     if m == 0 {
-        for &r in result_bits {
+        for &r in shape.result {
             cs.constrain(r);
         }
 
@@ -277,39 +579,24 @@ pub fn mul_const<'a, F: TowerField>(
 
     let shifted = |shift: usize, k: usize| -> Expr<'a, F> {
         match k.checked_sub(shift) {
-            Some(i) if i < n => operand_bits[i],
+            Some(i) if i < n => shape.operand[i],
             _ => zero,
         }
     };
 
     if m == 1 {
-        for (k, &r) in result_bits.iter().enumerate() {
+        for (k, &r) in shape.result.iter().enumerate() {
             cs.constrain(r + shifted(digits[0].shift, k));
         }
 
         return;
     }
 
-    assert_eq!(
-        scratch_results.len(),
-        m - 2,
-        "mul_const: scratch_results length {} != digits-2 ({})",
-        scratch_results.len(),
-        m - 2
-    );
-    assert_eq!(
-        scratch_carries.len(),
-        m - 1,
-        "mul_const: scratch_carries length {} != digits-1 ({})",
-        scratch_carries.len(),
-        m - 1
-    );
-
     let top = digits[0].shift;
 
     let mut acc: Vec<Expr<'a, F>> = (0..top + n).map(|k| shifted(top, k)).collect();
     for (j, digit) in digits.iter().enumerate().skip(1) {
-        let width = layout.scratch_carry_widths[j - 1];
+        let width = shape.layout.scratch_carry_widths[j - 1];
 
         let a: Vec<Expr<'a, F>> = (0..width)
             .map(|k| acc.get(k).copied().unwrap_or(zero))
@@ -317,8 +604,8 @@ pub fn mul_const<'a, F: TowerField>(
         let b: Vec<Expr<'a, F>> = (0..width).map(|k| shifted(digit.shift, k)).collect();
 
         let result: &[Expr<'a, F>] = match j == m - 1 {
-            true => result_bits,
-            false => scratch_results[j - 1],
+            true => shape.result,
+            false => shape.scratch_results[j - 1],
         };
 
         let padded: Vec<Expr<'a, F>> = (0..width)
@@ -328,10 +615,12 @@ pub fn mul_const<'a, F: TowerField>(
         chain(
             cs,
             None,
-            &a,
-            &b,
-            &padded,
-            scratch_carries[j - 1],
+            &Chain {
+                a: &a,
+                b: &b,
+                result: &padded,
+                carry: shape.scratch_carries[j - 1],
+            },
             digit.negative,
         );
 
@@ -346,28 +635,11 @@ pub fn mul_const<'a, F: TowerField>(
 /// Constrain `product = quotient * modulus + remainder` with `remainder < modulus`.
 pub fn mod_reduction<'a, F: TowerField>(
     cs: &'a ConstraintSystem<F>,
-    product_bits: &[Expr<'a, F>],
-    quotient_bits: &[Expr<'a, F>],
-    remainder_bits: &[Expr<'a, F>],
-    scratch: &ModReductionWitness<'a, '_, F>,
-    modulus: u32,
+    shape: &ModReduction<'a, '_, F>,
 ) {
-    mul_const(
-        cs,
-        quotient_bits,
-        scratch.quot_x_mod_bits,
-        scratch.mul_scratch_results,
-        scratch.mul_scratch_carries,
-        modulus,
-    );
+    mul_const(cs, &shape.multiple);
 
-    let width = scratch.add_carry_bits.len();
-
-    assert!(
-        width >= product_bits.len() && width >= scratch.quot_x_mod_bits.len(),
-        "mod_reduction: add_carry_bits length {width} below the operand widths"
-    );
-
+    let width = shape.add_carry.len();
     let zero = cs.constant(F::ZERO);
 
     let pad = |bits: &[Expr<'a, F>]| -> Vec<Expr<'a, F>> {
@@ -378,37 +650,24 @@ pub fn mod_reduction<'a, F: TowerField>(
 
     add_carry_chain(
         cs,
-        &pad(scratch.quot_x_mod_bits),
-        &pad(remainder_bits),
-        &pad(product_bits),
-        scratch.add_carry_bits,
+        &Chain {
+            a: &pad(shape.multiple.result),
+            b: &pad(shape.remainder),
+            result: &pad(shape.product),
+            carry: shape.add_carry,
+        },
     );
 
-    cs.constrain(scratch.add_carry_bits[width - 1]);
+    cs.constrain(shape.add_carry[width - 1]);
 
-    range_check(cs, remainder_bits, scratch.range_borrow_bits, &[modulus]);
-}
-
-/// Compute column layout for schoolbook
-/// multiplication of two variable operands.
-pub fn schoolbook_mul_layout(a_width: usize, b_width: usize) -> SchoolbookMulLayout {
-    assert!(
-        a_width > 0 && b_width > 0,
-        "schoolbook_mul_layout: operand widths must be > 0 (a={a_width}, b={b_width})"
+    range_check(
+        cs,
+        &RangeCheck {
+            value: shape.remainder,
+            borrow: shape.range_borrow,
+            bound: &[shape.modulus],
+        },
     );
-
-    let product_width = a_width + b_width;
-    let pp0_width = a_width;
-
-    let carry_widths: Vec<usize> = (1..b_width).map(|j| a_width + j + 1).collect();
-    let sum_widths: Vec<usize> = carry_widths[..carry_widths.len().saturating_sub(1)].to_vec();
-
-    SchoolbookMulLayout {
-        pp0_width,
-        sum_widths,
-        carry_widths,
-        product_width,
-    }
 }
 
 /// Constrain `product = a * b`. `pp0[k] = b[0] * a[k]` is
@@ -416,45 +675,18 @@ pub fn schoolbook_mul_layout(a_width: usize, b_width: usize) -> SchoolbookMulLay
 /// `b[j] * a[k-j]` is one node shared by its sum and carry root.
 pub fn schoolbook_mul<'a, F: TowerField>(
     cs: &'a ConstraintSystem<F>,
-    a_bits: &[Expr<'a, F>],
-    b_bits: &[Expr<'a, F>],
-    product_bits: &[Expr<'a, F>],
-    scratch: &SchoolbookMulWitness<'a, '_, F>,
+    shape: &SchoolbookMul<'a, '_, F>,
 ) {
-    let a_width = a_bits.len();
-    let b_width = b_bits.len();
+    let a_width = shape.a.len();
+    let b_width = shape.b.len();
 
-    assert!(
-        a_width > 0 && b_width > 0,
-        "schoolbook_mul: operand widths must be > 0 (a={a_width}, b={b_width})"
-    );
-    assert_eq!(
-        scratch.pp0.len(),
-        a_width,
-        "schoolbook_mul: pp0 length {} != a width {a_width}",
-        scratch.pp0.len()
-    );
-    assert_eq!(
-        scratch.carries.len(),
-        b_width - 1,
-        "schoolbook_mul: carries length {} != b_width-1 ({})",
-        scratch.carries.len(),
-        b_width - 1
-    );
-    assert_eq!(
-        scratch.sums.len(),
-        b_width.saturating_sub(2),
-        "schoolbook_mul: sums length {} != b_width-2",
-        scratch.sums.len()
-    );
-
-    for (k, &pp0_k) in scratch.pp0.iter().enumerate() {
-        cs.constrain(pp0_k + b_bits[0] * a_bits[k]);
+    for (k, &pp0_k) in shape.pp0.iter().enumerate() {
+        cs.constrain(pp0_k + shape.b[0] * shape.a[k]);
     }
 
     if b_width == 1 {
-        for (k, &prod_k) in product_bits.iter().enumerate() {
-            match scratch.pp0.get(k) {
+        for (k, &prod_k) in shape.product.iter().enumerate() {
+            match shape.pp0.get(k) {
                 Some(&pp0_k) => cs.constrain(prod_k + pp0_k),
                 None => cs.constrain(prod_k),
             }
@@ -465,8 +697,8 @@ pub fn schoolbook_mul<'a, F: TowerField>(
 
     let zero = cs.constant(F::ZERO);
 
-    let mut acc: &[Expr<'a, F>] = scratch.pp0;
-    for (j, &b_j) in b_bits.iter().enumerate().skip(1) {
+    let mut acc: &[Expr<'a, F>] = shape.pp0;
+    for (j, &b_j) in shape.b.iter().enumerate().skip(1) {
         let width = a_width + j + 1;
 
         let a: Vec<Expr<'a, F>> = (0..width)
@@ -475,125 +707,89 @@ pub fn schoolbook_mul<'a, F: TowerField>(
 
         let b: Vec<Expr<'a, F>> = (0..width)
             .map(|k| match k.checked_sub(j) {
-                Some(i) if i < a_width => b_j * a_bits[i],
+                Some(i) if i < a_width => b_j * shape.a[i],
                 _ => zero,
             })
             .collect();
 
         let result: &[Expr<'a, F>] = match j == b_width - 1 {
-            true => product_bits,
-            false => scratch.sums[j - 1],
+            true => shape.product,
+            false => shape.sums[j - 1],
         };
 
-        assert_eq!(
-            result.len(),
-            width,
-            "schoolbook_mul: stage {j} result length {} != chain width {width}",
-            result.len()
+        add_carry_chain(
+            cs,
+            &Chain {
+                a: &a,
+                b: &b,
+                result,
+                carry: shape.carries[j - 1],
+            },
         );
-
-        add_carry_chain(cs, &a, &b, result, scratch.carries[j - 1]);
 
         acc = result;
     }
 }
 
 /// Constrain `result = (a + b) mod modulus` for reduced operands,
-/// `a + b < 2 · modulus`, under the modulus of `layout`: carries of
+/// `a + b < 2 · modulus`, under the modulus of `shape`: carries of
 /// `a + b`, borrows of `flag · modulus` off it, `result < modulus`.
-pub fn mod_add<'a, F: TowerField>(
-    cs: &'a ConstraintSystem<F>,
-    a_bits: &[Expr<'a, F>],
-    b_bits: &[Expr<'a, F>],
-    result_bits: &[Expr<'a, F>],
-    scratch: &ModAddWitness<'a, '_, F>,
-    layout: &ModAddLayout,
-) {
-    let n = layout.width;
-    let modulus = layout.modulus.as_slice();
-
-    assert!(
-        a_bits.len() == n && b_bits.len() == n,
-        "mod_add: operand lengths {} and {} != layout width {n}",
-        a_bits.len(),
-        b_bits.len()
-    );
-    assert_eq!(
-        result_bits.len(),
-        n,
-        "mod_add: result_bits length {} != operand width {n}",
-        result_bits.len()
-    );
-    assert_eq!(
-        scratch.carry.len(),
-        n,
-        "mod_add: carry length {} != operand width {n}",
-        scratch.carry.len()
-    );
-    assert_eq!(
-        scratch.borrow.len(),
-        n,
-        "mod_add: borrow length {} != operand width {n}",
-        scratch.borrow.len()
-    );
-
+pub fn mod_add<'a, F: TowerField>(cs: &'a ConstraintSystem<F>, shape: &ModAdd<'a, '_, F>) {
+    let n = shape.a.len();
     let zero = cs.constant(F::ZERO);
 
     let mut carry_in: Option<Expr<'a, F>> = None;
     for k in 0..n {
-        cs.constrain(scratch.carry[k] + carry_out(a_bits[k], b_bits[k], carry_in));
+        cs.constrain(shape.carry[k] + carry_out(shape.a[k], shape.b[k], carry_in));
 
-        carry_in = Some(scratch.carry[k]);
+        carry_in = Some(shape.carry[k]);
     }
 
     let mut borrow_in: Option<Expr<'a, F>> = None;
     for k in 0..n {
         let sum = match k {
-            0 => a_bits[0] + b_bits[0],
-            _ => a_bits[k] + b_bits[k] + scratch.carry[k - 1],
+            0 => shape.a[0] + shape.b[0],
+            _ => shape.a[k] + shape.b[k] + shape.carry[k - 1],
         };
 
-        let flag_q = match limb_bit(modulus, k) {
-            1 => scratch.flag,
+        let flag_q = match limb_bit(shape.modulus, k) {
+            1 => shape.flag,
             _ => zero,
         };
 
         let diff = match borrow_in {
-            Some(w) => result_bits[k] + sum + flag_q + w,
-            None => result_bits[k] + sum + flag_q,
+            Some(w) => shape.result[k] + sum + flag_q + w,
+            None => shape.result[k] + sum + flag_q,
         };
 
         cs.constrain(diff);
-        cs.constrain(scratch.borrow[k] + borrow_out(cs, sum, flag_q, borrow_in));
+        cs.constrain(shape.borrow[k] + borrow_out(cs, sum, flag_q, borrow_in));
 
-        borrow_in = Some(scratch.borrow[k]);
+        borrow_in = Some(shape.borrow[k]);
     }
 
-    cs.constrain(scratch.carry[n - 1] + scratch.borrow[n - 1]);
+    cs.constrain(shape.carry[n - 1] + shape.borrow[n - 1]);
 
-    range_check(cs, result_bits, scratch.range_borrow, modulus);
+    range_check(
+        cs,
+        &RangeCheck {
+            value: shape.result,
+            borrow: shape.range_borrow,
+            bound: shape.modulus,
+        },
+    );
 }
 
-/// Constrain bus_col = Σ bit_k · 2^k: F::from(2^k) is
+/// Constrain word = Σ bit_k · 2^k: F::from(2^k) is
 /// the element with bit k set and XOR addition preserves
 /// the bit pattern. One degree-1 constraint.
-pub fn bit_packing<'a, F: TowerField>(
-    cs: &'a ConstraintSystem<F>,
-    bus_col: Expr<'a, F>,
-    bits: &[Expr<'a, F>],
-) {
-    assert!(
-        bits.len() <= 64,
-        "bit_packing: bits length {} exceeds 64-bit limit",
-        bits.len()
-    );
-
+pub fn bit_packing<'a, F: TowerField>(cs: &'a ConstraintSystem<F>, shape: &BitPacking<'a, '_, F>) {
     let mut reconstruction = cs.constant(F::ZERO);
-    for (k, &bit) in bits.iter().enumerate() {
+    for (k, &bit) in shape.bits.iter().enumerate() {
         reconstruction = reconstruction + bit * cs.constant(F::from(1u128 << k));
     }
 
-    cs.constrain(bus_col + reconstruction);
+    cs.constrain(shape.word + reconstruction);
 }
 
 /// Non-adjacent form of `constant`, highest digit first.
@@ -671,59 +867,15 @@ pub fn mul_const_scratch_widths(operand_width: usize, constant: u32) -> MulConst
     }
 }
 
-/// Compute scratch layout for modular reduction of a
-/// `product_width`-bit product by `modulus`.
-pub fn mod_reduction_scratch_count(
-    quotient_width: usize,
-    product_width: usize,
-    modulus: u32,
-) -> ModReductionLayout {
-    let mul_layout = mul_const_scratch_widths(quotient_width, modulus);
-    let quot_x_mod_width = mul_layout.result_width;
-    let add_carry_width = product_width.max(quot_x_mod_width);
-    let range_borrow_width = quotient_width - 1;
-
-    ModReductionLayout {
-        mul_layout,
-        quot_x_mod_width,
-        add_carry_width,
-        range_borrow_width,
-    }
-}
-
 fn chain<'a, F: TowerField>(
     cs: &'a ConstraintSystem<F>,
     carry_in: Option<Expr<'a, F>>,
-    a_bits: &[Expr<'a, F>],
-    b_bits: &[Expr<'a, F>],
-    result_bits: &[Expr<'a, F>],
-    carry_bits: &[Expr<'a, F>],
+    shape: &Chain<'a, '_, F>,
     subtract: bool,
 ) {
-    let n = a_bits.len();
-
-    assert_eq!(
-        b_bits.len(),
-        n,
-        "chain: b_bits length {} != a_bits length {n}",
-        b_bits.len()
-    );
-    assert_eq!(
-        result_bits.len(),
-        n,
-        "chain: result_bits length {} != operand width {n}",
-        result_bits.len()
-    );
-    assert_eq!(
-        carry_bits.len(),
-        n,
-        "chain: carry_bits length {} != operand width {n}",
-        carry_bits.len()
-    );
-
     let mut carry = carry_in;
-    for k in 0..n {
-        let (a, b, r) = (a_bits[k], b_bits[k], result_bits[k]);
+    for k in 0..shape.a.len() {
+        let (a, b, r) = (shape.a[k], shape.b[k], shape.result[k]);
 
         let sum = match carry {
             Some(c) => r + a + b + c,
@@ -736,10 +888,24 @@ fn chain<'a, F: TowerField>(
         };
 
         cs.constrain(sum);
-        cs.constrain(carry_bits[k] + out);
+        cs.constrain(shape.carry[k] + out);
 
-        carry = Some(carry_bits[k]);
+        carry = Some(shape.carry[k]);
     }
+}
+
+fn require(holds: bool, message: &'static str) -> errors::Result<()> {
+    match holds {
+        true => Ok(()),
+        false => Err(Error::Protocol {
+            protocol: "int_arith",
+            message,
+        }),
+    }
+}
+
+fn stage_widths(a_width: usize, b_width: usize) -> impl Iterator<Item = usize> + Clone {
+    (1..b_width).map(move |j| a_width + j + 1)
 }
 
 fn limb_bit(limbs: &[u32], k: usize) -> u32 {
@@ -926,7 +1092,10 @@ mod tests {
         let sr_refs: Vec<&[Expr<'_, F>]> = scratch_results.iter().map(|v| v.as_slice()).collect();
         let sc_refs: Vec<&[Expr<'_, F>]> = scratch_carries.iter().map(|v| v.as_slice()).collect();
 
-        mul_const(&cs, &operand, &result, &sr_refs, &sc_refs, constant);
+        mul_const(
+            &cs,
+            &MulConst::new(&operand, &result, &sr_refs, &sc_refs, constant).unwrap(),
+        );
 
         let num_cols = cols.next;
 
@@ -934,7 +1103,7 @@ mod tests {
     }
 
     fn schoolbook_case(n: usize) -> (ConstraintAst<F>, SchoolbookMulLayout, usize) {
-        let layout = schoolbook_mul_layout(n, n);
+        let layout = SchoolbookMulLayout::new(n, n).unwrap();
 
         let cs = ConstraintSystem::<F>::new();
         let mut cols = Cols::new(&cs);
@@ -952,16 +1121,15 @@ mod tests {
         let sum_refs: Vec<&[Expr<'_, F>]> = sum_cols.iter().map(|v| v.as_slice()).collect();
         let carry_refs: Vec<&[Expr<'_, F>]> = carry_cols.iter().map(|v| v.as_slice()).collect();
 
+        let witness = SchoolbookMulWitness {
+            pp0: &pp0,
+            sums: &sum_refs,
+            carries: &carry_refs,
+        };
+
         schoolbook_mul(
             &cs,
-            &a,
-            &b,
-            &product,
-            &SchoolbookMulWitness {
-                pp0: &pp0,
-                sums: &sum_refs,
-                carries: &carry_refs,
-            },
+            &SchoolbookMul::new(&a, &b, &product, &witness).unwrap(),
         );
 
         let num_cols = cols.next;
@@ -983,23 +1151,32 @@ mod tests {
         let flag = cols.take(1)[0];
         let range_borrow = cols.take(layout.range_borrow_width);
 
+        let witness = ModAddWitness {
+            carry: &carry,
+            borrow: &borrow,
+            flag,
+            range_borrow: &range_borrow,
+        };
+
         mod_add(
             &cs,
-            &a,
-            &b,
-            &result,
-            &ModAddWitness {
-                carry: &carry,
-                borrow: &borrow,
-                flag,
-                range_borrow: &range_borrow,
-            },
-            &layout,
+            &ModAdd::new(&a, &b, &result, &witness, &layout).unwrap(),
         );
 
         let num_cols = cols.next;
 
         (cs.build(), num_cols)
+    }
+
+    fn refusal<T>(built: errors::Result<T>) -> Option<&'static str> {
+        match built {
+            Ok(_) => None,
+            Err(Error::Protocol {
+                protocol: "int_arith",
+                message,
+            }) => Some(message),
+            Err(other) => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -1009,7 +1186,7 @@ mod tests {
         let mut cols = Cols::new(&cs);
         let (a, b, r, c) = (cols.take(n), cols.take(n), cols.take(n), cols.take(n));
 
-        add_carry_chain(&cs, &a, &b, &r, &c);
+        add_carry_chain(&cs, &Chain::new(&a, &b, &r, &c).unwrap());
 
         assert_eq!(cs.build().roots.len(), 2 * n);
     }
@@ -1021,7 +1198,7 @@ mod tests {
         let mut cols = Cols::new(&cs);
         let (a, b, r, c) = (cols.take(n), cols.take(n), cols.take(n), cols.take(n));
 
-        add_carry_chain(&cs, &a, &b, &r, &c);
+        add_carry_chain(&cs, &Chain::new(&a, &b, &r, &c).unwrap());
 
         let ast = cs.build();
 
@@ -1047,7 +1224,7 @@ mod tests {
         let mut cols = Cols::new(&cs);
         let (a, b, r, w) = (cols.take(n), cols.take(n), cols.take(n), cols.take(n));
 
-        sub_borrow_chain(&cs, &a, &b, &r, &w);
+        sub_borrow_chain(&cs, &Chain::new(&a, &b, &r, &w).unwrap());
 
         assert_eq!(cs.build().roots.len(), 2 * n);
     }
@@ -1059,7 +1236,7 @@ mod tests {
         let mut cols = Cols::new(&cs);
         let (a, b, r, w) = (cols.take(n), cols.take(n), cols.take(n), cols.take(n));
 
-        sub_borrow_chain(&cs, &a, &b, &r, &w);
+        sub_borrow_chain(&cs, &Chain::new(&a, &b, &r, &w).unwrap());
 
         let ast = cs.build();
 
@@ -1086,7 +1263,7 @@ mod tests {
         let mut cols = Cols::new(&cs);
         let (v, w) = (cols.take(n), cols.take(n - 1));
 
-        range_check(&cs, &v, &w, &[3329]);
+        range_check(&cs, &RangeCheck::new(&v, &w, &[3329]).unwrap());
 
         assert_eq!(cs.build().roots.len(), n);
     }
@@ -1098,7 +1275,7 @@ mod tests {
         let mut cols = Cols::new(&cs);
         let (v, w) = (cols.take(n), cols.take(n - 1));
 
-        range_check(&cs, &v, &w, &[3329]);
+        range_check(&cs, &RangeCheck::new(&v, &w, &[3329]).unwrap());
 
         let ast = cs.build();
 
@@ -1197,7 +1374,7 @@ mod tests {
 
     #[test]
     fn mod_reduction_layout_q3329() {
-        let bl = mod_reduction_scratch_count(12, 24, 3329);
+        let bl = ModReductionLayout::new(12, 24, 3329).unwrap();
 
         assert_eq!(bl.quot_x_mod_width, 24);
         assert_eq!(bl.add_carry_width, 24);
@@ -1208,7 +1385,7 @@ mod tests {
     fn mod_reduction_accepts_honest_rows_and_rejects_tampered() {
         let (n, q) = (12usize, 3329u32);
         let product_width = 24;
-        let layout = mod_reduction_scratch_count(n, product_width, q);
+        let layout = ModReductionLayout::new(n, product_width, q).unwrap();
 
         let cs = ConstraintSystem::<F>::new();
         let mut cols = Cols::new(&cs);
@@ -1238,19 +1415,17 @@ mod tests {
         let result_refs: Vec<&[Expr<'_, F>]> = result_cols.iter().map(|v| v.as_slice()).collect();
         let carry_refs: Vec<&[Expr<'_, F>]> = carry_cols.iter().map(|v| v.as_slice()).collect();
 
+        let witness = ModReductionWitness {
+            quot_x_mod_bits: &quot_x_q,
+            mul_scratch_results: &result_refs,
+            mul_scratch_carries: &carry_refs,
+            add_carry_bits: &add_carry,
+            range_borrow_bits: &range_borrow,
+        };
+
         mod_reduction(
             &cs,
-            &product,
-            &quot,
-            &rem,
-            &ModReductionWitness {
-                quot_x_mod_bits: &quot_x_q,
-                mul_scratch_results: &result_refs,
-                mul_scratch_carries: &carry_refs,
-                add_carry_bits: &add_carry,
-                range_borrow_bits: &range_borrow,
-            },
-            q,
+            &ModReduction::new(&product, &quot, &rem, &witness, q).unwrap(),
         );
 
         let num_cols = cols.next;
@@ -1300,7 +1475,7 @@ mod tests {
 
     #[test]
     fn schoolbook_mul_layout_12x12() {
-        let layout = schoolbook_mul_layout(12, 12);
+        let layout = SchoolbookMulLayout::new(12, 12).unwrap();
 
         assert_eq!(layout.product_width, 24);
         assert_eq!(layout.pp0_width, 12);
@@ -1318,7 +1493,7 @@ mod tests {
 
     #[test]
     fn schoolbook_mul_layout_23x23() {
-        let layout = schoolbook_mul_layout(23, 23);
+        let layout = SchoolbookMulLayout::new(23, 23).unwrap();
 
         assert_eq!(layout.product_width, 46);
         assert_eq!(layout.pp0_width, 23);
@@ -1328,7 +1503,7 @@ mod tests {
 
     #[test]
     fn schoolbook_mul_layout_8x12() {
-        let layout = schoolbook_mul_layout(8, 12);
+        let layout = SchoolbookMulLayout::new(8, 12).unwrap();
 
         assert_eq!(layout.product_width, 20);
         assert_eq!(layout.pp0_width, 8);
@@ -1469,7 +1644,7 @@ mod tests {
         let bus = cs.col(0);
         let bits: Vec<_> = (1..=12).map(|i| cs.col(i)).collect();
 
-        bit_packing(&cs, bus, &bits);
+        bit_packing(&cs, &BitPacking::new(bus, &bits).unwrap());
 
         assert_eq!(cs.build().roots.len(), 1);
     }
@@ -1484,7 +1659,7 @@ mod tests {
         let carry_in = cols.take(1)[0];
         let (a, b, r, c) = (cols.take(n), cols.take(n), cols.take(n), cols.take(n));
 
-        add_carry_chain_with_carry_in(&cs, carry_in, &a, &b, &r, &c);
+        add_carry_chain_with_carry_in(&cs, carry_in, &Chain::new(&a, &b, &r, &c).unwrap());
 
         let ast = cs.build();
 
@@ -1561,7 +1736,7 @@ mod tests {
 
             let (v, w) = (cols.take(n), cols.take(n - 1));
 
-            range_check(&cs, &v, &w, &[bound]);
+            range_check(&cs, &RangeCheck::new(&v, &w, &[bound]).unwrap());
 
             let ast = cs.build();
 
@@ -1619,7 +1794,9 @@ mod tests {
 
             let (v, w) = (cols.take(n), cols.take(n - 1));
 
-            range_check(&cs, &v, &w, &[bound as u32, (bound >> 32) as u32]);
+            let limbs = [bound as u32, (bound >> 32) as u32];
+
+            range_check(&cs, &RangeCheck::new(&v, &w, &limbs).unwrap());
 
             let ast = cs.build();
             let values = [0, bound - 1, bound, bound + 1, mask(n)];
@@ -1659,5 +1836,529 @@ mod tests {
 
         assert_eq!(product_width(0, 12), 0);
         assert_eq!(product_width(5, 0), 0);
+    }
+
+    #[test]
+    fn chain_rejects_unequal_widths() {
+        let n = 12;
+
+        let cs = ConstraintSystem::<F>::new();
+        let mut cols = Cols::new(&cs);
+
+        let a = cols.take(n);
+        let (b, r, c) = (cols.take(n + 1), cols.take(n + 1), cols.take(n + 1));
+
+        assert_eq!(refusal(Chain::new(&a, &b[..n], &r[..n], &c[..n])), None);
+
+        for width in [n - 1, n + 1] {
+            assert_eq!(
+                refusal(Chain::new(&a, &b[..width], &r[..n], &c[..n])),
+                Some("chain takes operands of one width"),
+                "{width}"
+            );
+            assert_eq!(
+                refusal(Chain::new(&a, &b[..n], &r[..width], &c[..n])),
+                Some("chain takes result as wide as its operands"),
+                "{width}"
+            );
+            assert_eq!(
+                refusal(Chain::new(&a, &b[..n], &r[..n], &c[..width])),
+                Some("chain takes one carry per operand bit"),
+                "{width}"
+            );
+        }
+    }
+
+    #[test]
+    fn range_check_rejects_wrong_shapes() {
+        let n = 12;
+
+        let cs = ConstraintSystem::<F>::new();
+        let mut cols = Cols::new(&cs);
+
+        let (v, w) = (cols.take(n), cols.take(n));
+
+        assert_eq!(refusal(RangeCheck::new(&v, &w[..n - 1], &[3329])), None);
+
+        let zero: [&[u32]; 3] = [&[], &[0], &[0, 0]];
+        for bound in zero {
+            assert_eq!(
+                refusal(RangeCheck::new(&v, &w[..n - 1], bound)),
+                Some("range_check takes nonzero bound"),
+                "{bound:?}"
+            );
+        }
+
+        for (value, borrows) in [(n, n - 2), (n, n), (0, 0)] {
+            assert_eq!(
+                refusal(RangeCheck::new(&v[..value], &w[..borrows], &[3329])),
+                Some("range_check takes n - 1 borrows for n value bits"),
+                "{borrows} for {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn mul_const_rejects_wrong_shapes() {
+        let (n, constant) = (12, 3329);
+        let layout = mul_const_scratch_widths(n, constant);
+        let width = layout.result_width;
+
+        let cs = ConstraintSystem::<F>::new();
+        let mut cols = Cols::new(&cs);
+
+        let operand = cols.take(n);
+        let cells = cols.take(width + 1);
+
+        let results = alloc::vec![&cells[..width]; layout.scratch_result_widths.len()];
+        let carries: Vec<&[Expr<'_, F>]> = layout
+            .scratch_carry_widths
+            .iter()
+            .map(|&w| &cells[..w])
+            .collect();
+
+        assert_eq!(
+            refusal(MulConst::new(
+                &operand,
+                &cells[..width],
+                &results,
+                &carries,
+                constant
+            )),
+            None
+        );
+
+        for result in [width - 1, width + 1] {
+            assert_eq!(
+                refusal(MulConst::new(
+                    &operand,
+                    &cells[..result],
+                    &results,
+                    &carries,
+                    constant
+                )),
+                Some("mul_const takes result of its layout's width"),
+                "{result}"
+            );
+        }
+
+        let mut more = results.clone();
+        more.push(&cells[..width]);
+
+        for results in [&results[1..], &more[..]] {
+            assert_eq!(
+                refusal(MulConst::new(
+                    &operand,
+                    &cells[..width],
+                    results,
+                    &carries,
+                    constant
+                )),
+                Some("mul_const takes one scratch result per layout width"),
+                "{}",
+                results.len()
+            );
+        }
+
+        let mut narrow = carries.clone();
+        narrow[0] = &cells[..width - 1];
+
+        let mut extra = carries.clone();
+        extra.push(&cells[..width]);
+
+        for carries in [&carries[1..], &narrow[..], &extra[..]] {
+            assert_eq!(
+                refusal(MulConst::new(
+                    &operand,
+                    &cells[..width],
+                    &results,
+                    carries,
+                    constant
+                )),
+                Some("mul_const takes scratch carries of its layout's widths"),
+                "{}",
+                carries.len()
+            );
+        }
+
+        let (no_digit, one_digit) = (0, 8);
+
+        for constant in [no_digit, one_digit] {
+            let result = &cells[..mul_const_scratch_widths(n, constant).result_width];
+            let scratch = [&cells[..1]];
+
+            assert_eq!(
+                refusal(MulConst::new(&operand, result, &[], &[], constant)),
+                None,
+                "{constant}"
+            );
+            assert_eq!(
+                refusal(MulConst::new(&operand, result, &scratch, &[], constant)),
+                Some("mul_const takes one scratch result per layout width"),
+                "{constant}"
+            );
+            assert_eq!(
+                refusal(MulConst::new(&operand, result, &[], &scratch, constant)),
+                Some("mul_const takes scratch carries of its layout's widths"),
+                "{constant}"
+            );
+        }
+    }
+
+    #[test]
+    fn mod_reduction_rejects_wrong_shapes() {
+        #[derive(Clone, Copy)]
+        struct Widths {
+            product: usize,
+            remainder: usize,
+            multiple: usize,
+            add_carry: usize,
+            range_borrow: usize,
+        }
+
+        let (n, q) = (12, 3329);
+        let layout = ModReductionLayout::new(n, 2 * n, q).unwrap();
+        let width = layout.add_carry_width;
+
+        let cs = ConstraintSystem::<F>::new();
+        let mut cols = Cols::new(&cs);
+
+        let cells = cols.take(width + 1);
+
+        let built = |widths: Widths, modulus: u32| {
+            let mul = mul_const_scratch_widths(n, modulus);
+
+            let results: Vec<&[Expr<'_, F>]> = mul
+                .scratch_result_widths
+                .iter()
+                .map(|&w| &cells[..w])
+                .collect();
+
+            let carries: Vec<&[Expr<'_, F>]> = mul
+                .scratch_carry_widths
+                .iter()
+                .map(|&w| &cells[..w])
+                .collect();
+
+            refusal(ModReduction::new(
+                &cells[..widths.product],
+                &cells[..n],
+                &cells[..widths.remainder],
+                &ModReductionWitness {
+                    quot_x_mod_bits: &cells[..widths.multiple],
+                    mul_scratch_results: &results,
+                    mul_scratch_carries: &carries,
+                    add_carry_bits: &cells[..widths.add_carry],
+                    range_borrow_bits: &cells[..widths.range_borrow],
+                },
+                modulus,
+            ))
+        };
+
+        let honest = Widths {
+            product: 2 * n,
+            remainder: n,
+            multiple: layout.quot_x_mod_width,
+            add_carry: width,
+            range_borrow: layout.range_borrow_width,
+        };
+
+        let accepted = [
+            honest,
+            Widths {
+                add_carry: width + 1,
+                ..honest
+            },
+            Widths {
+                remainder: width,
+                range_borrow: width - 1,
+                ..honest
+            },
+        ];
+
+        for widths in accepted {
+            assert_eq!(built(widths, q), None);
+        }
+
+        assert_eq!(
+            built(
+                Widths {
+                    multiple: 1,
+                    ..honest
+                },
+                0
+            ),
+            Some("mod_reduction takes nonzero modulus")
+        );
+        assert_eq!(
+            built(
+                Widths {
+                    multiple: width - 1,
+                    ..honest
+                },
+                q
+            ),
+            Some("mul_const takes result of its layout's width")
+        );
+        assert_eq!(
+            built(
+                Widths {
+                    product: width + 1,
+                    ..honest
+                },
+                q
+            ),
+            Some("mod_reduction takes product no wider than add_carry_bits")
+        );
+        assert_eq!(
+            built(
+                Widths {
+                    product: width - 1,
+                    add_carry: width - 1,
+                    ..honest
+                },
+                q
+            ),
+            Some("mod_reduction takes quot_x_mod_bits no wider than add_carry_bits")
+        );
+        assert_eq!(
+            built(
+                Widths {
+                    remainder: width + 1,
+                    range_borrow: width,
+                    ..honest
+                },
+                q
+            ),
+            Some("mod_reduction takes remainder no wider than add_carry_bits")
+        );
+
+        for range_borrow in [n - 2, n] {
+            assert_eq!(
+                built(
+                    Widths {
+                        range_borrow,
+                        ..honest
+                    },
+                    q
+                ),
+                Some("mod_reduction takes n - 1 range borrows for n remainder bits"),
+                "{range_borrow}"
+            );
+        }
+    }
+
+    #[test]
+    fn schoolbook_mul_rejects_wrong_shapes() {
+        fn off(widths: &[usize]) -> [Vec<usize>; 3] {
+            let mut narrow = widths.to_vec();
+            narrow[0] -= 1;
+
+            let mut extra = widths.to_vec();
+            extra.push(1);
+
+            [widths[1..].to_vec(), narrow, extra]
+        }
+
+        let n = 4;
+        let layout = SchoolbookMulLayout::new(n, n).unwrap();
+
+        let cs = ConstraintSystem::<F>::new();
+        let mut cols = Cols::new(&cs);
+
+        let cells = cols.take(2 * n + 1);
+
+        let built = |[a, b, product, pp0]: [usize; 4], sums: &[usize], carries: &[usize]| {
+            let sums: Vec<&[Expr<'_, F>]> = sums.iter().map(|&w| &cells[..w]).collect();
+            let carries: Vec<&[Expr<'_, F>]> = carries.iter().map(|&w| &cells[..w]).collect();
+
+            refusal(SchoolbookMul::new(
+                &cells[..a],
+                &cells[..b],
+                &cells[..product],
+                &SchoolbookMulWitness {
+                    pp0: &cells[..pp0],
+                    sums: &sums,
+                    carries: &carries,
+                },
+            ))
+        };
+
+        let honest = [n, n, 2 * n, n];
+        let (sums, carries) = (&layout.sum_widths[..], &layout.carry_widths[..]);
+
+        assert_eq!(built(honest, sums, carries), None);
+        assert_eq!(built([n, 2, n + 2, n], &[], &[n + 2]), None);
+        assert_eq!(built([n, 1, n + 1, n], &[], &[]), None);
+
+        let stages: Vec<usize> = stage_widths(0, n).collect();
+
+        assert_eq!(
+            built([0, n, n, 0], &stages[..n - 2], &stages),
+            Some("schoolbook_mul takes operands of nonzero width")
+        );
+        assert_eq!(
+            built([n, 0, n, n], &[], &[]),
+            Some("schoolbook_mul takes operands of nonzero width")
+        );
+
+        for pp0 in [n - 1, n + 1] {
+            assert_eq!(
+                built([n, n, 2 * n, pp0], sums, carries),
+                Some("schoolbook_mul takes pp0 as wide as its first operand"),
+                "{pp0}"
+            );
+        }
+
+        for carries in off(carries) {
+            assert_eq!(
+                built(honest, sums, &carries),
+                Some("schoolbook_mul takes carries of its layout's widths"),
+                "{carries:?}"
+            );
+        }
+
+        for sums in off(sums) {
+            assert_eq!(
+                built(honest, &sums, carries),
+                Some("schoolbook_mul takes sums of its layout's widths"),
+                "{sums:?}"
+            );
+        }
+
+        for product in [2 * n - 1, 2 * n + 1] {
+            assert_eq!(
+                built([n, n, product, n], sums, carries),
+                Some("schoolbook_mul takes product as wide as both operands together"),
+                "{product}"
+            );
+        }
+    }
+
+    #[test]
+    fn schoolbook_mul_rejects_short_product() {
+        let cs = ConstraintSystem::<F>::new();
+        let mut cols = Cols::new(&cs);
+
+        let (a, b, product, pp0) = (cols.take(2), cols.take(1), cols.take(1), cols.take(2));
+
+        let witness = SchoolbookMulWitness {
+            pp0: &pp0,
+            sums: &[],
+            carries: &[],
+        };
+
+        assert_eq!(
+            refusal(SchoolbookMul::new(&a, &b, &product, &witness)),
+            Some("schoolbook_mul takes product as wide as both operands together")
+        );
+
+        schoolbook_mul(
+            &cs,
+            &SchoolbookMul {
+                a: &a,
+                b: &b,
+                product: &product,
+                pp0: &pp0,
+                sums: &[],
+                carries: &[],
+            },
+        );
+
+        let num_cols = cols.next;
+        let ast = cs.build();
+
+        let (x, y, forged) = (2u128, 1u128, 0u128);
+
+        let mut row = Row::new(num_cols);
+        row.bits(0, 2, x);
+        row.bits(2, 1, y);
+        row.bits(3, 1, forged);
+        row.bits(4, 2, x * y);
+
+        assert_ne!(forged, x * y);
+        assert!(row.violations(&ast).is_empty());
+    }
+
+    #[test]
+    fn mod_add_rejects_wrong_shapes() {
+        let n = 12;
+        let layout = ModAddLayout::new(n, &[3329]).unwrap();
+
+        let cs = ConstraintSystem::<F>::new();
+        let mut cols = Cols::new(&cs);
+
+        let cells = cols.take(n + 1);
+
+        let built = |[a, b, result, carry, borrow, range_borrow]: [usize; 6]| {
+            refusal(ModAdd::new(
+                &cells[..a],
+                &cells[..b],
+                &cells[..result],
+                &ModAddWitness {
+                    carry: &cells[..carry],
+                    borrow: &cells[..borrow],
+                    flag: cells[0],
+                    range_borrow: &cells[..range_borrow],
+                },
+                &layout,
+            ))
+        };
+
+        let honest = [n, n, n, n, n, n - 1];
+
+        assert_eq!(built(honest), None);
+
+        let messages = [
+            "mod_add takes operands of its layout's width",
+            "mod_add takes operands of its layout's width",
+            "mod_add takes result as wide as its operands",
+            "mod_add takes one carry per operand bit",
+            "mod_add takes one borrow per operand bit",
+            "mod_add takes n - 1 range borrows for n result bits",
+        ];
+
+        for (slot, message) in messages.into_iter().enumerate() {
+            for width in [honest[slot] - 1, honest[slot] + 1] {
+                let mut widths = honest;
+                widths[slot] = width;
+
+                assert_eq!(built(widths), Some(message), "slot {slot} at {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn bit_packing_rejects_wide_words() {
+        let cs = ConstraintSystem::<F>::new();
+        let mut cols = Cols::new(&cs);
+
+        let (word, bits) = (cols.take(1)[0], cols.take(65));
+
+        assert_eq!(refusal(BitPacking::new(word, &bits[..64])), None);
+        assert_eq!(
+            refusal(BitPacking::new(word, &bits)),
+            Some("bit_packing takes 64 bits at most")
+        );
+    }
+
+    #[test]
+    fn layouts_reject_zero_widths() {
+        for (a, b) in [(0, 4), (4, 0)] {
+            assert_eq!(
+                refusal(SchoolbookMulLayout::new(a, b)),
+                Some("schoolbook_mul takes operands of nonzero width"),
+                "{a} by {b}"
+            );
+        }
+
+        assert_eq!(
+            refusal(ModReductionLayout::new(12, 24, 0)),
+            Some("mod_reduction takes nonzero modulus")
+        );
+        assert_eq!(
+            refusal(ModReductionLayout::new(0, 24, 3329)),
+            Some("mod_reduction takes quotient of nonzero width")
+        );
     }
 }

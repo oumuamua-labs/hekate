@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use alloc::vec::Vec;
+use hekate_core::errors::{self, Error};
 use hekate_gadgets::atoms::int_arith::{
-    ModAddLayout, ModAddWitness, ModReductionLayout, ModReductionWitness, SchoolbookMulLayout,
-    SchoolbookMulWitness, borrow_out, mod_reduction, schoolbook_mul,
+    ModAddLayout, ModAddWitness, ModReduction, ModReductionLayout, ModReductionWitness,
+    SchoolbookMul, SchoolbookMulLayout, SchoolbookMulWitness, borrow_out, mod_reduction,
+    schoolbook_mul,
 };
 use hekate_math::TowerField;
 use hekate_program::constraint::builder::{ConstraintSystem, Expr};
@@ -98,7 +100,7 @@ impl MulModCols {
         x: &[Expr<'a, F>],
         y: &[Expr<'a, F>],
         q: u32,
-    ) -> Vec<Expr<'a, F>> {
+    ) -> errors::Result<Vec<Expr<'a, F>>> {
         let span = |(start, n): (usize, usize)| bits(cs, start, n);
 
         let product = span(self.product);
@@ -112,14 +114,16 @@ impl MulModCols {
 
         schoolbook_mul(
             cs,
-            x,
-            y,
-            &product,
-            &SchoolbookMulWitness {
-                pp0: &span(self.pp0),
-                sums: &sum_refs,
-                carries: &carry_refs,
-            },
+            &SchoolbookMul::new(
+                x,
+                y,
+                &product,
+                &SchoolbookMulWitness {
+                    pp0: &span(self.pp0),
+                    sums: &sum_refs,
+                    carries: &carry_refs,
+                },
+            )?,
         );
 
         let red_results = groups(cs, &self.red_results);
@@ -130,20 +134,22 @@ impl MulModCols {
 
         mod_reduction(
             cs,
-            &product,
-            &span(self.quot),
-            &rem,
-            &ModReductionWitness {
-                quot_x_mod_bits: &span(self.quot_x_q),
-                mul_scratch_results: &result_refs,
-                mul_scratch_carries: &carry_refs,
-                add_carry_bits: &span(self.red_add_carry),
-                range_borrow_bits: &span(self.red_range_borrow),
-            },
-            q,
+            &ModReduction::new(
+                &product,
+                &span(self.quot),
+                &rem,
+                &ModReductionWitness {
+                    quot_x_mod_bits: &span(self.quot_x_q),
+                    mul_scratch_results: &result_refs,
+                    mul_scratch_carries: &carry_refs,
+                    add_carry_bits: &span(self.red_add_carry),
+                    range_borrow_bits: &span(self.red_range_borrow),
+                },
+                q,
+            )?,
         );
 
-        rem
+        Ok(rem)
     }
 }
 
@@ -205,10 +211,17 @@ pub(crate) fn padded<'a, F: TowerField>(
     v: &[Expr<'a, F>],
     width: usize,
     zero: Expr<'a, F>,
-) -> Vec<Expr<'a, F>> {
-    (0..width)
+) -> errors::Result<Vec<Expr<'a, F>>> {
+    if v.len() > width {
+        return Err(Error::Protocol {
+            protocol: "pqc_gadgets",
+            message: "padded takes value no wider than its target",
+        });
+    }
+
+    Ok((0..width)
         .map(|k| v.get(k).copied().unwrap_or(zero))
-        .collect()
+        .collect())
 }
 
 /// Borrows of `a − b` over bits only: `borrow[k]` is the
@@ -218,24 +231,114 @@ pub(crate) fn borrow_chain<'a, F: TowerField>(
     a: &[Expr<'a, F>],
     b: &[Expr<'a, F>],
     borrow: &[Expr<'a, F>],
-) {
+) -> errors::Result<()> {
+    if a.len() != b.len() || a.len() != borrow.len() {
+        return Err(Error::Protocol {
+            protocol: "pqc_gadgets",
+            message: "borrow_chain takes operands and borrows of one width",
+        });
+    }
+
     let mut borrow_in = None;
     for ((&x, &y), &w) in a.iter().zip(b).zip(borrow) {
         cs.constrain(w + borrow_out(cs, x, y, borrow_in));
 
         borrow_in = Some(w);
     }
+
+    Ok(())
 }
 
 pub(crate) fn const_bits<F: TowerField>(
     cs: &ConstraintSystem<F>,
     value: u32,
     width: usize,
-) -> Vec<Expr<'_, F>> {
-    (0..width)
-        .map(|k| match (value >> k) & 1 {
-            1 => cs.one(),
-            _ => cs.constant(F::ZERO),
+) -> errors::Result<Vec<Expr<'_, F>>> {
+    if width < 32 && value >> width != 0 {
+        return Err(Error::Protocol {
+            protocol: "pqc_gadgets",
+            message: "const_bits takes constant below 2^width",
+        });
+    }
+
+    Ok((0..width)
+        .map(|k| match k < 32 && (value >> k) & 1 == 1 {
+            true => cs.one(),
+            false => cs.constant(F::ZERO),
         })
-        .collect()
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hekate_math::{Block128, HardwareField};
+
+    type F = Block128;
+
+    #[test]
+    fn padded_rejects_wide_value() {
+        let cs = ConstraintSystem::<F>::new();
+        let zero = cs.constant(F::ZERO);
+
+        let n = 3;
+        let value = bits(&cs, 0, n);
+
+        for width in [n, n + 1] {
+            assert_eq!(padded(&value, width, zero).unwrap().len(), width);
+        }
+
+        assert!(padded(&value, n - 1, zero).is_err());
+    }
+
+    #[test]
+    fn borrow_chain_rejects_unequal_widths() {
+        let cs = ConstraintSystem::<F>::new();
+
+        let n = 3;
+        let cells = bits(&cs, 0, n + 1);
+        let (short, whole, long) = (&cells[..n - 1], &cells[..n], &cells[..]);
+
+        assert!(borrow_chain(&cs, whole, whole, whole).is_ok());
+
+        for (a, b, borrow) in [
+            (short, whole, whole),
+            (long, whole, whole),
+            (whole, short, whole),
+            (whole, long, whole),
+            (whole, whole, short),
+            (whole, whole, long),
+        ] {
+            assert!(
+                borrow_chain(&cs, a, b, borrow).is_err(),
+                "{} {} {}",
+                a.len(),
+                b.len(),
+                borrow.len()
+            );
+        }
+    }
+
+    #[test]
+    fn const_bits_rejects_wide_constant() {
+        let cs = ConstraintSystem::<F>::new();
+
+        let (value, fit) = (0b1011, 4);
+        let word = u32::BITS as usize;
+
+        for width in [fit, fit + 1, word, word + 1] {
+            let bits = const_bits(&cs, value, width).unwrap();
+
+            assert_eq!(bits.len(), width);
+
+            cs.constrain(packed(&cs, &bits) + cs.constant(F::from(value)));
+        }
+
+        assert!(const_bits(&cs, value, fit - 1).is_err());
+
+        let zero = F::ZERO.to_hardware();
+        let roots = cs.build().evaluate(&[], &[]);
+
+        assert!(roots.iter().all(|root| *root == zero));
+    }
 }

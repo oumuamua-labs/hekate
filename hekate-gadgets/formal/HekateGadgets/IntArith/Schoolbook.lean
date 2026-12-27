@@ -10,10 +10,9 @@ public import HekateGadgets.IntArith.MulConst
 # Schoolbook multiplication
 
 The PQC tables multiply values held in bit cells with `schoolbook_mul` and reduce the product,
-and any wrong product its roots admitted would be reduced in accepted proofs. On bit cells, at
-the widths of `schoolbook_mul_layout`, vanishing roots make the product cells the binary
-expansion of `a · b` (`schoolbookMul_eq`). For one-bit `b` the code checks no product width,
-and the theorem assumes the layout's.
+and any wrong product its roots admitted would be reduced in accepted proofs. On bit cells of
+the shape `SchoolbookMul::new` accepts (`SchoolbookMulShape`), vanishing roots make the product
+cells the binary expansion of `a · b` (`schoolbookMul_eq`).
 -/
 
 @[expose] public section
@@ -29,10 +28,14 @@ structure SchoolbookMulLayout where
   carryWidths : List ℕ
   productWidth : ℕ
 
-/-- `hekate_gadgets::atoms::int_arith::schoolbook_mul_layout`, stage `j`'s
-chain `n + j + 1` cells wide for an `n`-bit `a` and `j` from 1 to `m - 1`. -/
+/-- `hekate_gadgets::atoms::int_arith::stage_widths`, the chain width `n + j + 1`
+of each stage `j` from 1 to `m - 1`, for operands of `n` and `m` bits. -/
+def stageWidths (n m : ℕ) : List ℕ := (List.range' 1 (m - 1)).map (n + · + 1)
+
+/-- `hekate_gadgets::atoms::int_arith::SchoolbookMulLayout::new`,
+the layout it gives nonzero operand widths `n` and `m`. -/
 def schoolbookMulLayout (n m : ℕ) : SchoolbookMulLayout :=
-  let carryWidths := (List.range' 1 (m - 1)).map (n + · + 1)
+  let carryWidths := stageWidths n m
   ⟨n, carryWidths.dropLast, carryWidths, n + m⟩
 
 section Transcription
@@ -59,21 +62,41 @@ def schoolbookMul (a b product pp0 : List R) (sums carries : List (List R)) : Li
 
 end Transcription
 
+/-- `hekate_gadgets::atoms::int_arith::SchoolbookMul::new`, the check that neither operand is
+empty and that `pp0`, sums, carries and product have the widths of `schoolbookMulLayout`. -/
+structure SchoolbookMulShape {R : Type*} (a b product pp0 : List R)
+    (sums carries : List (List R)) : Prop where
+  operands : 0 < a.length ∧ 0 < b.length
+  pp0Width : pp0.length = a.length
+  carryWidths : carries.map List.length = stageWidths a.length b.length
+  sumWidths : sums.map List.length = (stageWidths a.length b.length).take (b.length - 2)
+  productWidth : product.length = a.length + b.length
+
 /-! ## The layout -/
 
-theorem carryWidths_eq (n m : ℕ) :
-    (schoolbookMulLayout n (m + 2)).carryWidths = (List.range' 1 (m + 1)).map (n + · + 1) := by
-  simp only [schoolbookMulLayout]
-  rw [show m + 2 - 1 = m + 1 by omega]
+theorem stageWidths_eq (n m : ℕ) :
+    stageWidths n (m + 2) = (List.range' 1 (m + 1)).map (n + · + 1) := by
+  rw [stageWidths, show m + 2 - 1 = m + 1 by omega]
 
-theorem sumWidths_append (n m : ℕ) :
-    (schoolbookMulLayout n (m + 2)).sumWidths ++ [(schoolbookMulLayout n (m + 2)).productWidth] =
-      (schoolbookMulLayout n (m + 2)).carryWidths := by
-  simp only [schoolbookMulLayout]
-  rw [show m + 2 - 1 = m + 1 by omega, List.range'_concat, List.map_append, List.map_singleton,
-    List.dropLast_concat]
+theorem take_stageWidths_append (n m : ℕ) :
+    (stageWidths n (m + 2)).take m ++ [n + (m + 2)] = stageWidths n (m + 2) := by
+  rw [stageWidths_eq, List.range'_concat, List.map_append, List.map_singleton,
+    List.take_left' (by rw [List.length_map, List.length_range'])]
   congr 2
   omega
+
+theorem schoolbookMulShape_of_layout {R : Type*} {a b product pp0 : List R}
+    {sums carries : List (List R)} (ha : 0 < a.length) (hb : 0 < b.length)
+    (hpp0 : pp0.length = (schoolbookMulLayout a.length b.length).pp0Width)
+    (hsums : sums.map List.length = (schoolbookMulLayout a.length b.length).sumWidths)
+    (hcar : carries.map List.length = (schoolbookMulLayout a.length b.length).carryWidths)
+    (hprod : product.length = (schoolbookMulLayout a.length b.length).productWidth) :
+    SchoolbookMulShape a b product pp0 sums carries := by
+  refine ⟨⟨ha, hb⟩, hpp0, hcar, ?_, hprod⟩
+  rw [hsums]
+  simp only [schoolbookMulLayout]
+  rw [List.dropLast_eq_take, stageWidths, List.length_map, List.length_range']
+  rfl
 
 /-! ## The stages -/
 
@@ -144,8 +167,8 @@ theorem schoolbookStages_eq {a : List GF256} (ha : ∀ x ∈ a, IsBit x) :
         2 ^ j * (toNat bj * value a) := by
       rw [value_shifted (shift := j) (w := a.length + j + 1) hmbits (by rw [hmval]; omega), hmval]
     obtain ⟨hrbits, -, heq⟩ := chain_add (cin := none) trivial
-      (by rw [shifted, length_padTo, length_padTo]) (by rw [hres, length_padTo])
-      (by rw [hcar, length_padTo]) (isBit_padTo hacc _) (isBit_shifted hmbits _ _) hchain
+      ⟨by rw [shifted, length_padTo, length_padTo], by rw [hres, length_padTo],
+        by rw [hcar, length_padTo]⟩ (isBit_padTo hacc _) (isBit_shifted hmbits _ _) hchain
     rw [hav, hsv, length_padTo] at heq
     have h0 : inVal (none : Option GF256) = 0 := rfl
     have hL := pow_mul_eq_zero_or_le (a.length + j + 1) (inVal (lastCarry none car))
@@ -179,20 +202,17 @@ theorem schoolbookStages_eq {a : List GF256} (ha : ∀ x ∈ a, IsBit x) :
 
 /-! ## The product -/
 
-/-- On operand bits, vanishing roots of `schoolbook_mul` make every product cell a bit and
-the product `a · b`, at the widths of `schoolbook_mul_layout`, the product's included. -/
+/-- On operand bits, vanishing roots of `schoolbook_mul` make every product cell a bit
+and the product `a · b`, at every shape `SchoolbookMul::new` accepts. -/
 theorem schoolbookMul_eq {a b product pp0 : List GF256} {sums carries : List (List GF256)}
-    (ha : ∀ x ∈ a, IsBit x) (hb : ∀ x ∈ b, IsBit x) (hb0 : 0 < b.length)
-    (hpp0 : pp0.length = (schoolbookMulLayout a.length b.length).pp0Width)
-    (hsums : sums.map List.length = (schoolbookMulLayout a.length b.length).sumWidths)
-    (hcar : carries.map List.length = (schoolbookMulLayout a.length b.length).carryWidths)
-    (hprod : product.length = (schoolbookMulLayout a.length b.length).productWidth)
+    (ha : ∀ x ∈ a, IsBit x) (hb : ∀ x ∈ b, IsBit x)
+    (hshape : SchoolbookMulShape a b product pp0 sums carries)
     (hroots : ∀ y ∈ schoolbookMul a b product pp0 sums carries, y = 0) :
     (∀ x ∈ product, IsBit x) ∧ value product = value a * value b := by
+  obtain ⟨⟨-, hb0⟩, hpp0', hcar, hsums, hprod⟩ := hshape
   obtain ⟨b0, rest, rfl⟩ := List.exists_cons_of_length_pos hb0
   have hb0bit : IsBit b0 := hb b0 List.mem_cons_self
   have hva : value a < 2 ^ a.length := value_lt ha
-  have hpp0' : pp0.length = a.length := hpp0
   rcases rest with _ | ⟨b1, bs⟩
   · simp only [schoolbookMul, List.headD_cons, List.mem_append, or_imp, forall_and] at hroots
     obtain ⟨hpp, hlast⟩ := hroots
@@ -215,11 +235,11 @@ theorem schoolbookMul_eq {a b product pp0 : List GF256} {sums carries : List (Li
     rw [hlen] at hsums hcar hprod
     have hress : (sums ++ [product]).map List.length =
         (List.range' 1 (b1 :: bs).length).map (a.length + · + 1) := by
-      rw [List.map_append, hsums, List.map_singleton, hprod, sumWidths_append, carryWidths_eq,
-        List.length_cons]
+      rw [List.map_append, hsums, List.map_singleton, hprod, Nat.add_sub_cancel,
+        take_stageWidths_append, stageWidths_eq, List.length_cons]
     have hcars : carries.map List.length =
         (List.range' 1 (b1 :: bs).length).map (a.length + · + 1) := by
-      rw [hcar, carryWidths_eq, List.length_cons]
+      rw [hcar, stageWidths_eq, List.length_cons]
     have hB : toNat b0 < 2 ^ 1 := by
       have := toNat_le_one hb0bit
       omega

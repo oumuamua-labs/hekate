@@ -8,7 +8,7 @@
 
 use hekate_core::config::Config;
 use hekate_core::trace::{ColumnTrace, ColumnType, TraceBuilder};
-use hekate_gadgets::atoms::int_arith::add_carry_chain;
+use hekate_gadgets::atoms::int_arith::{Chain, add_carry_chain};
 use hekate_gadgets::{
     ArithmeticOpcode, IntArithmeticChiplet, IntArithmeticLayout, IntArithmeticOp,
     generate_arithmetic_trace,
@@ -221,7 +221,10 @@ fn fib_raw_host() -> FibRawHost {
     let sum_bits: Vec<_> = words.bits(2).iter().map(|c| cs.col(c.index())).collect();
     let carry_v: Vec<_> = words.bits(3).iter().map(|c| cs.col(c.index())).collect();
 
-    add_carry_chain(cs, &a_bits, &b_bits, &sum_bits, &carry_v);
+    add_carry_chain(
+        cs,
+        &Chain::new(&a_bits, &b_bits, &sum_bits, &carry_v).unwrap(),
+    );
 
     let q_cell = cs.col(q.index());
     let b_packed = cs.col(packed.at(1).index());

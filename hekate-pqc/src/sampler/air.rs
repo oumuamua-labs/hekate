@@ -6,6 +6,7 @@
 //! kind shares, then rejection, CBD, and SampleInBall with its memory.
 
 use alloc::vec::Vec;
+use hekate_core::errors::{self, Error};
 use hekate_math::TowerField;
 use hekate_program::circuit::Col;
 use hekate_program::constraint::builder::{ConstraintSystem, Expr};
@@ -21,7 +22,10 @@ use crate::{mldsa, mlkem};
 
 /// Constrains the sponge rows, seed register, window
 /// and tail, then each sampling kind the layout carries.
-pub(crate) fn constrain<F: TowerField>(cs: &ConstraintSystem<F>, ly: &SamplerLayout) {
+pub(crate) fn constrain<F: TowerField>(
+    cs: &ConstraintSystem<F>,
+    ly: &SamplerLayout,
+) -> errors::Result<()> {
     let col = |c: Col| cs.col(c.index());
 
     let (keep, absorb, seed_keep) = (col(ly.keep), col(ly.absorb), col(ly.seed_keep));
@@ -96,7 +100,7 @@ pub(crate) fn constrain<F: TowerField>(cs: &ConstraintSystem<F>, ly: &SamplerLay
     }
 
     if let (Some(rej), Some(rc)) = (&ly.rej, &ly.rej_cols) {
-        rejection(cs, ly, rej, rc);
+        rejection(cs, ly, rej, rc)?;
     }
 
     for (block, cc) in ly.cbd.iter().zip(&ly.cbd_cols) {
@@ -104,15 +108,17 @@ pub(crate) fn constrain<F: TowerField>(cs: &ConstraintSystem<F>, ly: &SamplerLay
     }
 
     if let (Some(bb), Some(bc)) = (&ly.ball, &ly.ball_cols) {
-        ball_candidates(cs, ly, bb, bc);
+        ball_candidates(cs, ly, bb, bc)?;
         ball_sign(cs, ly, &bc.sign);
         ball_memory(cs, &bc.mem);
-        ball_sorted(cs, &bb.sort, &bc.sort);
+        ball_sorted(cs, &bb.sort, &bc.sort)?;
     }
 
     for k in ly.num_bits..ly.num_packed * 32 {
         cs.constrain(cs.col(k));
     }
+
+    Ok(())
 }
 
 /// RejNTTPoly and SampleNTT: a comparison against q per candidate
@@ -122,13 +128,13 @@ fn rejection<'a, F: TowerField>(
     ly: &SamplerLayout,
     rej: &RejBits,
     rc: &RejCols,
-) {
+) -> errors::Result<()> {
     let one = cs.one();
     let shape = rej.shape;
 
     let work = cs.col(rc.work.index());
     let poly = cs.col(ly.poly.index());
-    let top = const_bits(cs, shape.q - 1, shape.width);
+    let top = const_bits(cs, shape.q - 1, shape.width)?;
 
     let first = bits(cs, rej.count(0), COUNT_BITS);
     let last = bits(cs, rej.count(shape.slots), COUNT_BITS);
@@ -144,7 +150,7 @@ fn rejection<'a, F: TowerField>(
         let borrow = bits(cs, slot.borrow, shape.width);
 
         // The borrow out of (q − 1) − c is set iff c ≥ q
-        borrow_chain(cs, &top, &candidate, &borrow);
+        borrow_chain(cs, &top, &candidate, &borrow)?;
 
         let count = bits(cs, rej.count(m), COUNT_BITS);
         let u = cs.col(slot.u);
@@ -162,7 +168,7 @@ fn rejection<'a, F: TowerField>(
             &bits(cs, rej.count(m + 1), COUNT_BITS),
             &bits(cs, slot.carry, COUNT_BITS),
             u,
-        );
+        )?;
 
         // A used slot emits (POLY, n, c) and every other slot JUNK = (0, 0, 0).
         // The block budget leaves an even JUNK count, which cancels in char 2.
@@ -173,6 +179,8 @@ fn rejection<'a, F: TowerField>(
             cs.col(rc.key_value.at(m).index()) + u * packed(cs, &candidate),
         );
     }
+
+    Ok(())
 }
 
 /// SamplePolyCBD_η per window slot: popcounts, the order
@@ -250,7 +258,7 @@ fn ball_candidates<'a, F: TowerField>(
     ly: &SamplerLayout,
     bb: &BallBits,
     bc: &BallCols,
-) {
+) -> errors::Result<()> {
     let one = cs.one();
     let work = cs.col(bc.work.index());
 
@@ -282,7 +290,7 @@ fn ball_candidates<'a, F: TowerField>(
 
     // The borrow out of i − j is set iff j > i,
     // the test of FIPS 204 Algorithm 29.
-    borrow_chain(cs, &count[..BYTE], &byte, &borrow);
+    borrow_chain(cs, &count[..BYTE], &byte, &borrow)?;
 
     let u = cs.col(bb.u);
     let done = count[COUNT_BITS - 1];
@@ -292,7 +300,7 @@ fn ball_candidates<'a, F: TowerField>(
         u + work * (one + borrow[BYTE - 1]) * (one + done),
     );
 
-    increment(cs, &count, &after, &bits(cs, bb.carry, COUNT_BITS), u);
+    increment(cs, &count, &after, &bits(cs, bb.carry, COUNT_BITS), u)?;
 
     // Link keys sit at N + i, clear of the readout's 0..N
     let pos = packed(cs, &count) + cs.constant(F::from(N as u32));
@@ -305,6 +313,8 @@ fn ball_candidates<'a, F: TowerField>(
         "sampler_ball_value",
         cs.col(bc.key_value.index()) + u * packed(cs, &byte),
     );
+
+    Ok(())
 }
 
 /// The sign register S and the ±1 each step writes from it.
@@ -350,7 +360,11 @@ fn ball_memory<F: TowerField>(cs: &ConstraintSystem<F>, mem: &MemCols) {
 
 /// Read-after-write over the sorted accesses: strict (address, time)
 /// order, and every read returns the value its address last held.
-fn ball_sorted<'a, F: TowerField>(cs: &'a ConstraintSystem<F>, sb: &SortBits, sort: &SortCols) {
+fn ball_sorted<'a, F: TowerField>(
+    cs: &'a ConstraintSystem<F>,
+    sb: &SortBits,
+    sort: &SortCols,
+) -> errors::Result<()> {
     let one = cs.one();
     let col = |c: Col| cs.col(c.index());
 
@@ -378,8 +392,8 @@ fn ball_sorted<'a, F: TowerField>(cs: &'a ConstraintSystem<F>, sb: &SortBits, so
 
     // The borrow out of addr − next addr is set iff
     // the next address is larger, and the same for time.
-    borrow_chain(cs, &addr, &next_addr, &addr_borrow);
-    borrow_chain(cs, &time, &next_time, &time_borrow);
+    borrow_chain(cs, &addr, &next_addr, &addr_borrow)?;
+    borrow_chain(cs, &time, &next_time, &time_borrow)?;
 
     // same = [the next access has this address], on linked rows only.
     // The same address repeats with a rising time; a new address rises.
@@ -411,6 +425,8 @@ fn ball_sorted<'a, F: TowerField>(cs: &'a ConstraintSystem<F>, sb: &SortBits, so
         "sampler_sib_read",
         col(sort.first) * (one + write) * col(sort.value),
     );
+
+    Ok(())
 }
 
 /// after = count + u by ripple carry, with no carry out of the top bit.
@@ -420,13 +436,63 @@ fn increment<'a, F: TowerField>(
     after: &[Expr<'a, F>],
     carry: &[Expr<'a, F>],
     u: Expr<'a, F>,
-) {
-    for k in 0..count.len() {
+) -> errors::Result<()> {
+    let n = count.len();
+
+    if n == 0 || after.len() != n || carry.len() != n {
+        return Err(Error::Protocol {
+            protocol: "sampler_chiplet",
+            message: "increment takes count, sum and carries of one nonzero width",
+        });
+    }
+
+    for k in 0..n {
         let carry_in = if k == 0 { u } else { carry[k - 1] };
 
         cs.constrain_named("sampler_count", after[k] + count[k] + carry_in);
         cs.constrain_named("sampler_count", carry[k] + count[k] * carry_in);
     }
 
-    cs.constrain_named("sampler_count", carry[count.len() - 1]);
+    cs.constrain_named("sampler_count", carry[n - 1]);
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hekate_math::Block128;
+
+    type F = Block128;
+
+    #[test]
+    fn increment_rejects_unequal_widths() {
+        let cs = ConstraintSystem::<F>::new();
+
+        let n = 3;
+        let cells = bits(&cs, 0, n + 1);
+        let (short, whole, long) = (&cells[..n - 1], &cells[..n], &cells[..]);
+        let u = cs.col(n + 1);
+
+        assert!(increment(&cs, whole, whole, whole, u).is_ok());
+
+        for (count, after, carry) in [
+            (short, whole, whole),
+            (long, whole, whole),
+            (whole, short, whole),
+            (whole, long, whole),
+            (whole, whole, short),
+            (whole, whole, long),
+        ] {
+            assert!(
+                increment(&cs, count, after, carry, u).is_err(),
+                "{} {} {}",
+                count.len(),
+                after.len(),
+                carry.len()
+            );
+        }
+
+        assert!(increment(&cs, &[], &[], &[], u).is_err());
+    }
 }

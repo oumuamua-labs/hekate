@@ -21,7 +21,7 @@ members = [
 [workspace.package]
 version = "0.40.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 license = "AGPL-3.0-only"
 repository = "https://github.com/oumuamua-labs/hekate"
 homepage = "https://oumuamua.dev/hekate"

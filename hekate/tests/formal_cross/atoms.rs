@@ -7,10 +7,11 @@ use std::ops::Range;
 use hekate_core::errors;
 use hekate_core::trace::{ColumnTrace, ColumnType, TraceBuilder};
 use hekate_gadgets::atoms::int_arith::{
-    ModAddLayout, ModAddWitness, ModReductionWitness, SchoolbookMulWitness, add_carry_chain,
-    add_carry_chain_with_carry_in, bit_packing, mod_add, mod_reduction,
-    mod_reduction_scratch_count, mul_const, mul_const_scratch_widths, range_check, schoolbook_mul,
-    schoolbook_mul_layout, sub_borrow_chain,
+    self, BitPacking, ModAdd, ModAddLayout, ModAddWitness, ModReduction, ModReductionLayout,
+    ModReductionWitness, MulConst, RangeCheck, SchoolbookMul, SchoolbookMulLayout,
+    SchoolbookMulWitness, add_carry_chain, add_carry_chain_with_carry_in, bit_packing, mod_add,
+    mod_reduction, mul_const, mul_const_scratch_widths, range_check, schoolbook_mul,
+    sub_borrow_chain,
 };
 use hekate_math::Block32;
 use hekate_program::ProgramWitness;
@@ -108,9 +109,9 @@ impl Cells {
     fn new() -> errors::Result<Self> {
         let times = mul_const_scratch_widths(WIDTH, CONSTANT);
         let add = ModAddLayout::new(WIDTH, &[MODULUS])?;
-        let stages = schoolbook_mul_layout(WIDTH, WIDTH);
-        let reduce = mod_reduction_scratch_count(WIDTH, stages.product_width, MODULUS);
-        let one = schoolbook_mul_layout(WIDTH, 1);
+        let stages = SchoolbookMulLayout::new(WIDTH, WIDTH)?;
+        let reduce = ModReductionLayout::new(WIDTH, stages.product_width, MODULUS)?;
+        let one = SchoolbookMulLayout::new(WIDTH, 1)?;
         let wide = ModAddLayout::new(WIDE, &WIDE_MODULUS)?;
         let power = mul_const_scratch_widths(WIDTH, POWER);
         let zero = mul_const_scratch_widths(WIDTH, 0);
@@ -200,45 +201,55 @@ fn constrain(cx: &Circuit<F>, cells: &Cells, packed: Packed, word: usize) -> err
     let y = bits(&cells.y);
     let carry_in = bit(cells.carry_in);
 
-    add_carry_chain(cs, &x, &y, &bits(&cells.sum), &bits(&cells.sum_carries));
+    add_carry_chain(
+        cs,
+        &int_arith::Chain::new(&x, &y, &bits(&cells.sum), &bits(&cells.sum_carries))?,
+    );
     add_carry_chain_with_carry_in(
         cs,
         carry_in,
-        &x,
-        &y,
-        &bits(&cells.sum_in),
-        &bits(&cells.sum_in_carries),
+        &int_arith::Chain::new(&x, &y, &bits(&cells.sum_in), &bits(&cells.sum_in_carries))?,
     );
 
-    sub_borrow_chain(cs, &x, &y, &bits(&cells.diff), &bits(&cells.diff_borrows));
+    sub_borrow_chain(
+        cs,
+        &int_arith::Chain::new(&x, &y, &bits(&cells.diff), &bits(&cells.diff_borrows))?,
+    );
 
-    range_check(cs, &x, &bits(&cells.below), &[MODULUS]);
-    range_check(cs, &y, &bits(&cells.vacuous), &[VACUOUS_BOUND]);
+    range_check(cs, &RangeCheck::new(&x, &bits(&cells.below), &[MODULUS])?);
+    range_check(
+        cs,
+        &RangeCheck::new(&y, &bits(&cells.vacuous), &[VACUOUS_BOUND])?,
+    );
 
     let times_results = groups(&cells.times_results);
     let times_carries = groups(&cells.times_carries);
 
     mul_const(
         cs,
-        &x,
-        &bits(&cells.times),
-        &slices(&times_results),
-        &slices(&times_carries),
-        CONSTANT,
+        &MulConst::new(
+            &x,
+            &bits(&cells.times),
+            &slices(&times_results),
+            &slices(&times_carries),
+            CONSTANT,
+        )?,
     );
 
     mod_add(
         cs,
-        &x,
-        &y,
-        &bits(&cells.mod_sum),
-        &ModAddWitness {
-            carry: &bits(&cells.mod_carries),
-            borrow: &bits(&cells.mod_borrows),
-            flag: bit(cells.mod_flag),
-            range_borrow: &bits(&cells.mod_below),
-        },
-        &ModAddLayout::new(WIDTH, &[MODULUS])?,
+        &ModAdd::new(
+            &x,
+            &y,
+            &bits(&cells.mod_sum),
+            &ModAddWitness {
+                carry: &bits(&cells.mod_carries),
+                borrow: &bits(&cells.mod_borrows),
+                flag: bit(cells.mod_flag),
+                range_borrow: &bits(&cells.mod_below),
+            },
+            &ModAddLayout::new(WIDTH, &[MODULUS])?,
+        )?,
     );
 
     let product = bits(&cells.product);
@@ -247,14 +258,16 @@ fn constrain(cx: &Circuit<F>, cells: &Cells, packed: Packed, word: usize) -> err
 
     schoolbook_mul(
         cs,
-        &x,
-        &y,
-        &product,
-        &SchoolbookMulWitness {
-            pp0: &bits(&cells.pp0),
-            sums: &slices(&stage_sums),
-            carries: &slices(&stage_carries),
-        },
+        &SchoolbookMul::new(
+            &x,
+            &y,
+            &product,
+            &SchoolbookMulWitness {
+                pp0: &bits(&cells.pp0),
+                sums: &slices(&stage_sums),
+                carries: &slices(&stage_carries),
+            },
+        )?,
     );
 
     let multiple_results = groups(&cells.multiple_results);
@@ -262,53 +275,68 @@ fn constrain(cx: &Circuit<F>, cells: &Cells, packed: Packed, word: usize) -> err
 
     mod_reduction(
         cs,
-        &product,
-        &bits(&cells.quotient),
-        &bits(&cells.remainder),
-        &ModReductionWitness {
-            quot_x_mod_bits: &bits(&cells.multiple),
-            mul_scratch_results: &slices(&multiple_results),
-            mul_scratch_carries: &slices(&multiple_carries),
-            add_carry_bits: &bits(&cells.reduce_carries),
-            range_borrow_bits: &bits(&cells.reduce_below),
-        },
-        MODULUS,
+        &ModReduction::new(
+            &product,
+            &bits(&cells.quotient),
+            &bits(&cells.remainder),
+            &ModReductionWitness {
+                quot_x_mod_bits: &bits(&cells.multiple),
+                mul_scratch_results: &slices(&multiple_results),
+                mul_scratch_carries: &slices(&multiple_carries),
+                add_carry_bits: &bits(&cells.reduce_carries),
+                range_borrow_bits: &bits(&cells.reduce_below),
+            },
+            MODULUS,
+        )?,
     );
 
     schoolbook_mul(
         cs,
-        &x,
-        &[carry_in],
-        &bits(&cells.one_product),
-        &SchoolbookMulWitness {
-            pp0: &bits(&cells.one_pp0),
-            sums: &[],
-            carries: &[],
-        },
+        &SchoolbookMul::new(
+            &x,
+            &[carry_in],
+            &bits(&cells.one_product),
+            &SchoolbookMulWitness {
+                pp0: &bits(&cells.one_pp0),
+                sums: &[],
+                carries: &[],
+            },
+        )?,
     );
 
     let wide_x = bits(&cells.wide_x);
     let wide_y = bits(&cells.wide_y);
 
-    range_check(cs, &wide_x, &bits(&cells.wide_below), &WIDE_MODULUS);
+    range_check(
+        cs,
+        &RangeCheck::new(&wide_x, &bits(&cells.wide_below), &WIDE_MODULUS)?,
+    );
     mod_add(
         cs,
-        &wide_x,
-        &wide_y,
-        &bits(&cells.wide_sum),
-        &ModAddWitness {
-            carry: &bits(&cells.wide_carries),
-            borrow: &bits(&cells.wide_borrows),
-            flag: bit(cells.wide_flag),
-            range_borrow: &bits(&cells.wide_mod_below),
-        },
-        &ModAddLayout::new(WIDE, &WIDE_MODULUS)?,
+        &ModAdd::new(
+            &wide_x,
+            &wide_y,
+            &bits(&cells.wide_sum),
+            &ModAddWitness {
+                carry: &bits(&cells.wide_carries),
+                borrow: &bits(&cells.wide_borrows),
+                flag: bit(cells.wide_flag),
+                range_borrow: &bits(&cells.wide_mod_below),
+            },
+            &ModAddLayout::new(WIDE, &WIDE_MODULUS)?,
+        )?,
     );
 
-    mul_const(cs, &x, &bits(&cells.times_power), &[], &[], POWER);
-    mul_const(cs, &x, &bits(&cells.times_zero), &[], &[], 0);
+    mul_const(
+        cs,
+        &MulConst::new(&x, &bits(&cells.times_power), &[], &[], POWER)?,
+    );
+    mul_const(
+        cs,
+        &MulConst::new(&x, &bits(&cells.times_zero), &[], &[], 0)?,
+    );
 
-    bit_packing(cs, cs.col(word), &x);
+    bit_packing(cs, &BitPacking::new(cs.col(word), &x)?);
 
     Ok(())
 }

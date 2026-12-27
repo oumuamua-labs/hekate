@@ -60,6 +60,13 @@ def rangeCheck (v w : List R) (limbs : List ℕ) : List R :=
 
 end Transcription
 
+/-- `hekate_gadgets::atoms::int_arith::RangeCheck::new`, the check that its bound of
+`u32` limbs is nonzero and that the borrows are one fewer than the value cells. -/
+structure RangeCheckShape {R : Type*} (v w : List R) (limbs : List ℕ) : Prop where
+  bound32 : ∀ l ∈ limbs, l < 2 ^ 32
+  nonzero : ∃ l ∈ limbs, l ≠ 0
+  borrows : w.length + 1 = v.length
+
 theorem toNat_constCell (b : Bool) : toNat (constCell b : GF256) = if b then 1 else 0 := by
   cases b
   · exact toNat_zero
@@ -178,6 +185,16 @@ theorem limbsValue_lt :
     rw [limbsValue, List.length_cons, Nat.mul_succ, pow_add]
     nlinarith
 
+theorem limbsValue_pos : ∀ {limbs : List ℕ}, (∃ l ∈ limbs, l ≠ 0) → 0 < limbsValue limbs
+  | [], h => by simp at h
+  | l :: ls, h => by
+    rw [limbsValue]
+    rcases Nat.eq_zero_or_pos l with rfl | hl
+    · have hrest : ∃ x ∈ ls, x ≠ 0 := by simpa using h
+      have := limbsValue_pos hrest
+      omega
+    · omega
+
 theorem limbBit_eq :
     ∀ {limbs : List ℕ}, (∀ l ∈ limbs, l < 2 ^ 32) →
       ∀ k, limbBit limbs k = (limbsValue limbs).testBit k
@@ -221,9 +238,11 @@ theorem vacuous_eq {limbs : List ℕ} (hlimbs : ∀ l ∈ limbs, l < 2 ^ 32) (n 
 
 /-- On bits, vanishing roots of `range_check` put the value of `v` below
 the bound its limbs hold, at every width and bound the code accepts. -/
-theorem rangeCheck_lt {v w : List GF256} {limbs : List ℕ} (hlimbs : ∀ l ∈ limbs, l < 2 ^ 32)
-    (hpos : 0 < limbsValue limbs) (hw : w.length + 1 = v.length) (hv : ∀ x ∈ v, IsBit x)
-    (hroots : ∀ x ∈ rangeCheck v w limbs, x = 0) : value v < limbsValue limbs := by
+theorem rangeCheck_lt {v w : List GF256} {limbs : List ℕ} (hshape : RangeCheckShape v w limbs)
+    (hv : ∀ x ∈ v, IsBit x) (hroots : ∀ x ∈ rangeCheck v w limbs, x = 0) :
+    value v < limbsValue limbs := by
+  obtain ⟨hlimbs, hnonzero, hw⟩ := hshape
+  have hpos := limbsValue_pos hnonzero
   rw [rangeCheck, vacuous_eq hlimbs] at hroots
   have hm : ∀ vac, ∀ x ∈ (minuendBits limbs vac 0 true v.length).map (constCell : Bool → GF256),
       IsBit x := fun _ x hx => by

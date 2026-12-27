@@ -4,9 +4,7 @@
 
 use hekate_core::errors::{Error, Result};
 use hekate_core::trace::ColumnType;
-use hekate_gadgets::atoms::int_arith::{
-    ModAddLayout, ModReductionLayout, mod_reduction_scratch_count, schoolbook_mul_layout,
-};
+use hekate_gadgets::atoms::int_arith::{ModAddLayout, ModReductionLayout, SchoolbookMulLayout};
 use hekate_math::{HardwareField, TowerField};
 use hekate_program::circuit::{Circuit, Col, ColRange};
 
@@ -90,8 +88,8 @@ impl PolyArithLayout {
         copies: bool,
     ) -> Result<Self> {
         let add = ModAddLayout::new(bit_width, &[q])?;
-        let mul = schoolbook_mul_layout(bit_width, bit_width);
-        let red = mod_reduction_scratch_count(bit_width, mul.product_width, q);
+        let mul = SchoolbookMulLayout::new(bit_width, bit_width)?;
+        let red = ModReductionLayout::new(bit_width, mul.product_width, q)?;
 
         let mut next = 0usize;
 

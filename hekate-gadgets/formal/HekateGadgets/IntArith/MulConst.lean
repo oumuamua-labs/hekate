@@ -122,6 +122,16 @@ def mulConst (x result : List R) (scratchResults scratchCarries : List (List R))
 
 end Transcription
 
+/-- `hekate_gadgets::atoms::int_arith::MulConst::new`, the check that the result
+width, scratch count and carry widths are those of `mulConstLayout`. -/
+structure MulConstShape {R : Type*} (x result : List R)
+    (scratchResults scratchCarries : List (List R)) (constant : ℕ) : Prop where
+  resultWidth : result.length = (mulConstLayout x.length constant).resultWidth
+  resultCount :
+    scratchResults.length = (mulConstLayout x.length constant).scratchResultWidths.length
+  carryWidths :
+    scratchCarries.map List.length = (mulConstLayout x.length constant).scratchCarryWidths
+
 /-! ## The digits -/
 
 theorem nafSum_cons (d : NafDigit) (ds : List NafDigit) : nafSum (d :: ds) = d.val + nafSum ds := by
@@ -274,8 +284,8 @@ theorem mulStep_add {x acc res car : List GF256} (hx : ∀ b ∈ x, IsBit b)
   have ha : value (padTo w acc) = value acc := value_padTo_of_lt hacc (by omega)
   have hb : value (shifted x s w) = 2 ^ s * value x := value_shifted hx (by omega)
   obtain ⟨hr, -, heq⟩ := chain_add (cin := none) trivial
-    (by rw [shifted, length_padTo, length_padTo]) (by rw [length_padTo, length_padTo])
-    (by rw [hcar, length_padTo]) (isBit_padTo hacc w) (isBit_shifted hx s w) hroots
+    ⟨by rw [shifted, length_padTo, length_padTo], by rw [length_padTo, length_padTo],
+      by rw [hcar, length_padTo]⟩ (isBit_padTo hacc w) (isBit_shifted hx s w) hroots
   rw [ha, hb, length_padTo] at heq
   have h0 : inVal (none : Option GF256) = 0 := rfl
   have hL := pow_mul_eq_zero_or_le w (inVal (lastCarry none car))
@@ -291,8 +301,8 @@ theorem mulStep_sub {x acc res car : List GF256} (hx : ∀ b ∈ x, IsBit b)
   have ha : value (padTo w acc) = value acc := value_padTo_of_lt hacc hlt
   have hb : value (shifted x s w) = 2 ^ s * value x := value_shifted hx hxw
   obtain ⟨hr, -, heq⟩ := chain_sub (win := none) trivial
-    (by rw [shifted, length_padTo, length_padTo]) (by rw [length_padTo, length_padTo])
-    (by rw [hcar, length_padTo]) (isBit_padTo hacc w) (isBit_shifted hx s w) hroots
+    ⟨by rw [shifted, length_padTo, length_padTo], by rw [length_padTo, length_padTo],
+      by rw [hcar, length_padTo]⟩ (isBit_padTo hacc w) (isBit_shifted hx s w) hroots
   have hrw : value (padTo w res) < 2 ^ w := by
     have := value_lt hr
     rwa [length_padTo] at this
@@ -415,11 +425,10 @@ theorem eq_of_zipWith_add : ∀ {ys zs : List GF256}, ys.length = zs.length →
 and the result the operand times the constant, at the widths its layout gives. -/
 theorem mulConst_eq {x result : List GF256} {scratchResults scratchCarries : List (List GF256)}
     {constant : ℕ} (hx : ∀ b ∈ x, IsBit b)
-    (hlen : result.length = (mulConstLayout x.length constant).resultWidth)
-    (hres : scratchResults.length = (mulConstLayout x.length constant).scratchResultWidths.length)
-    (hcar : scratchCarries.map List.length = (mulConstLayout x.length constant).scratchCarryWidths)
+    (hshape : MulConstShape x result scratchResults scratchCarries constant)
     (hroots : ∀ y ∈ mulConst x result scratchResults scratchCarries constant, y = 0) :
     (∀ b ∈ result, IsBit b) ∧ value result = value x * constant := by
+  obtain ⟨hlen, hres, hcar⟩ := hshape
   have hsum := nafSum_nafDigits constant
   have hrun := posRun_nafDigits constant
   have hVn : value x < 2 ^ x.length := value_lt hx
