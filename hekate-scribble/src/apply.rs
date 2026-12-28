@@ -2,12 +2,45 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
+//! [`apply_mutation`] writes a tamper into a witness and checks nothing,
+//! which suits a test that goes on to prove the tampered trace.
+//!
+//! # Examples
+//!
+//! ```
+//! use hekate_core::trace::{ColumnType, Trace, TraceBuilder};
+//! use hekate_math::Block256 as F;
+//! use hekate_program::ProgramWitness;
+//! use hekate_scribble::apply::apply_mutation;
+//! use hekate_scribble::{Mutation, Target};
+//!
+//! # fn main() -> hekate_core::errors::Result<()> {
+//! let trace = TraceBuilder::new(&[ColumnType::B32], 2)?.build();
+//! let mut witness = ProgramWitness::<F>::new(trace);
+//!
+//! // Sets bits 0 and 2 of the last word, which is zero until then
+//! let flip = Mutation::BitFlip {
+//!     target: Target::Main,
+//!     col: 0,
+//!     row: 3,
+//!     mask: 0b101,
+//! };
+//!
+//! apply_mutation(&mut witness, &flip);
+//!
+//! let word: F = witness.trace.get_element(0, 3)?.to_tower();
+//! assert_eq!(word, F::from(5u128));
+//! # Ok(())
+//! # }
+//! ```
+
 use crate::mutation::Mutation;
 use hekate_core::trace::{ColumnTrace, TraceColumn};
-use hekate_math::{Bit, Block8, Block16, Block32, Block64, Block128, Flat, TowerField};
+use hekate_math::{Bit, Block8, Block16, Block32, Block64, Block128, HardwareField, TowerField};
 use hekate_program::ProgramWitness;
 
-/// Mutate `witness` in place per `mutation`.
+/// Writes `mutation` into `witness`, and panics if it names
+/// a table, column or row that the witness does not have.
 pub fn apply_mutation<F: TowerField>(
     witness: &mut ProgramWitness<F, ColumnTrace>,
     mutation: &Mutation,
@@ -24,7 +57,10 @@ pub fn apply_mutation<F: TowerField>(
             col,
             row,
             value,
-        } => write_cell(target.resolve_mut(witness), *col, *row, *value),
+        } => {
+            let trace = target.resolve_mut(witness);
+            write_value(column_at_mut(trace, *col), *col, *row, *value);
+        }
         Mutation::FlipSelector { target, col, row } => {
             flip_bit_cell(target.resolve_mut(witness), *col, *row)
         }
@@ -121,20 +157,16 @@ fn column_len(column: &TraceColumn) -> usize {
     }
 }
 
+/// Writes the tower integer `value` into one cell,
+/// in the hardware basis that traces are stored in.
 fn write_value(column: &mut TraceColumn, col: usize, row: usize, value: u128) {
     match column {
-        TraceColumn::Bit(v) => *row_mut(v, col, row) = Bit::from((value & 1) as u8),
-        TraceColumn::B8(v) => *row_mut(v, col, row) = Flat::from_raw(Block8((value & 0xFF) as u8)),
-        TraceColumn::B16(v) => {
-            *row_mut(v, col, row) = Flat::from_raw(Block16((value & 0xFFFF) as u16))
-        }
-        TraceColumn::B32(v) => {
-            *row_mut(v, col, row) = Flat::from_raw(Block32((value & 0xFFFF_FFFF) as u32))
-        }
-        TraceColumn::B64(v) => {
-            *row_mut(v, col, row) = Flat::from_raw(Block64((value & 0xFFFF_FFFF_FFFF_FFFF) as u64))
-        }
-        TraceColumn::B128(v) => *row_mut(v, col, row) = Flat::from_raw(Block128(value)),
+        TraceColumn::Bit(v) => *row_mut(v, col, row) = Bit::from(value),
+        TraceColumn::B8(v) => *row_mut(v, col, row) = Block8::from(value).to_hardware(),
+        TraceColumn::B16(v) => *row_mut(v, col, row) = Block16::from(value).to_hardware(),
+        TraceColumn::B32(v) => *row_mut(v, col, row) = Block32::from(value).to_hardware(),
+        TraceColumn::B64(v) => *row_mut(v, col, row) = Block64::from(value).to_hardware(),
+        TraceColumn::B128(v) => *row_mut(v, col, row) = Block128::from(value).to_hardware(),
     }
 }
 
@@ -146,51 +178,15 @@ fn column_at_mut(trace: &mut ColumnTrace, col: usize) -> &mut TraceColumn {
         .unwrap_or_else(|| panic!("apply_mutation: column {col} out of bounds (trace has {n})"))
 }
 
+/// Flips in one cell the tower bits that `mask` sets.
 fn xor_cell(trace: &mut ColumnTrace, col: usize, row: usize, mask: u128) {
     match column_at_mut(trace, col) {
-        TraceColumn::Bit(v) => {
-            let cell = row_mut(v, col, row);
-            *cell = Bit::from(cell.get() ^ ((mask & 1) as u8));
-        }
-        TraceColumn::B8(v) => {
-            let cell = row_mut(v, col, row);
-            *cell = Flat::from_raw(Block8(cell.into_raw().0 ^ ((mask & 0xFF) as u8)));
-        }
-        TraceColumn::B16(v) => {
-            let cell = row_mut(v, col, row);
-            *cell = Flat::from_raw(Block16(cell.into_raw().0 ^ ((mask & 0xFFFF) as u16)));
-        }
-        TraceColumn::B32(v) => {
-            let cell = row_mut(v, col, row);
-            *cell = Flat::from_raw(Block32(cell.into_raw().0 ^ ((mask & 0xFFFF_FFFF) as u32)));
-        }
-        TraceColumn::B64(v) => {
-            let cell = row_mut(v, col, row);
-            *cell = Flat::from_raw(Block64(
-                cell.into_raw().0 ^ ((mask & 0xFFFF_FFFF_FFFF_FFFF) as u64),
-            ));
-        }
-        TraceColumn::B128(v) => {
-            let cell = row_mut(v, col, row);
-            *cell = Flat::from_raw(Block128(cell.into_raw().0 ^ mask));
-        }
-    }
-}
-
-fn write_cell(trace: &mut ColumnTrace, col: usize, row: usize, value: u128) {
-    match column_at_mut(trace, col) {
-        TraceColumn::Bit(v) => *row_mut(v, col, row) = Bit::from((value & 1) as u8),
-        TraceColumn::B8(v) => *row_mut(v, col, row) = Flat::from_raw(Block8((value & 0xFF) as u8)),
-        TraceColumn::B16(v) => {
-            *row_mut(v, col, row) = Flat::from_raw(Block16((value & 0xFFFF) as u16))
-        }
-        TraceColumn::B32(v) => {
-            *row_mut(v, col, row) = Flat::from_raw(Block32((value & 0xFFFF_FFFF) as u32))
-        }
-        TraceColumn::B64(v) => {
-            *row_mut(v, col, row) = Flat::from_raw(Block64((value & 0xFFFF_FFFF_FFFF_FFFF) as u64))
-        }
-        TraceColumn::B128(v) => *row_mut(v, col, row) = Flat::from_raw(Block128(value)),
+        TraceColumn::Bit(v) => *row_mut(v, col, row) += Bit::from(mask),
+        TraceColumn::B8(v) => *row_mut(v, col, row) += Block8::from(mask).to_hardware(),
+        TraceColumn::B16(v) => *row_mut(v, col, row) += Block16::from(mask).to_hardware(),
+        TraceColumn::B32(v) => *row_mut(v, col, row) += Block32::from(mask).to_hardware(),
+        TraceColumn::B64(v) => *row_mut(v, col, row) += Block64::from(mask).to_hardware(),
+        TraceColumn::B128(v) => *row_mut(v, col, row) += Block128::from(mask).to_hardware(),
     }
 }
 

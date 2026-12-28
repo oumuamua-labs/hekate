@@ -2,18 +2,11 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Unit-level coverage for the trace-wide
-//! mutation kinds: `ColumnUniformWrite`,
-//! `RowSegmentZero`, `MonotonicReplace`.
-//!
-//! Verifies apply correctness via direct
-//! read-back, `Mutation::kind` mapping,
-//! `ScribbleConfig` gating, proptest-strategy
-//! generation, and the engine round-trip
-//! through `check_single_mutation`.
+//! Every [`Mutation`] writes the cells it names and no others, reports
+//! its kind, obeys the config and leaves the caller's witness as it was.
 
-use hekate_core::trace::{ColumnTrace, ColumnType, TraceColumn};
-use hekate_math::{Bit, Block32, Block256, Flat, TowerField};
+use hekate_core::trace::{ColumnTrace, ColumnType, TraceBuilder, TraceColumn};
+use hekate_math::{Bit, Block32, Block256, Flat, HardwareField, TowerField};
 use hekate_program::circuit::{Circuit, CircuitProgram};
 use hekate_program::{FixedShape, ProgramInstance, ProgramWitness};
 use hekate_scribble::{
@@ -42,7 +35,7 @@ fn build_trace() -> ColumnTrace {
         .map(|r| if r % 2 == 0 { Bit::ZERO } else { Bit::ONE })
         .collect();
     let b32_data: Vec<Flat<Block32>> = (0..N)
-        .map(|r| Flat::from_raw(Block32(10 * (r as u32 + 1))))
+        .map(|r| Block32(10 * (r as u32 + 1)).to_hardware())
         .collect();
 
     let mut t = ColumnTrace::new(NUM_VARS).unwrap();
@@ -60,7 +53,7 @@ fn build_dual_witness() -> ProgramWitness<F, ColumnTrace> {
     let main = build_trace();
 
     let chiplet_data: Vec<Flat<Block32>> = (0..N)
-        .map(|r| Flat::from_raw(Block32(100 + r as u32)))
+        .map(|r| Block32(100 + r as u32).to_hardware())
         .collect();
 
     let mut chiplet = ColumnTrace::new(NUM_VARS).unwrap();
@@ -78,8 +71,19 @@ fn read_bit(trace: &ColumnTrace, col: usize, row: usize) -> u8 {
 
 fn read_b32(trace: &ColumnTrace, col: usize, row: usize) -> u32 {
     match &trace.columns[col] {
-        TraceColumn::B32(v) => v[row].into_raw().0,
+        TraceColumn::B32(v) => v[row].to_tower().0,
         _ => panic!("expected B32 column"),
+    }
+}
+
+fn read_tower(trace: &ColumnTrace, row: usize) -> u128 {
+    match &trace.columns[0] {
+        TraceColumn::Bit(v) => v[row].get() as u128,
+        TraceColumn::B8(v) => v[row].to_tower().0 as u128,
+        TraceColumn::B16(v) => v[row].to_tower().0 as u128,
+        TraceColumn::B32(v) => v[row].to_tower().0 as u128,
+        TraceColumn::B64(v) => v[row].to_tower().0 as u128,
+        TraceColumn::B128(v) => v[row].to_tower().0,
     }
 }
 
@@ -352,11 +356,7 @@ fn strategy_emits_monotonic_replace_when_opt_in() {
 
 #[test]
 fn check_single_mutation_preserves_input_witness_for_new_kinds() {
-    // Trivial AIR has no constraints; preflight
-    // always returns clean. We don't care about
-    // the verdict; we verify the engine round-trip
-    // (clone + apply + preflight + restore) does
-    // not mutate the caller's witness.
+    // Whatever the verdict, the caller's witness stays as it was
     let air = trivial_air(N);
     let instance = ProgramInstance::new(N, vec![]);
     let witness = build_witness();
@@ -390,10 +390,7 @@ fn check_single_mutation_preserves_input_witness_for_new_kinds() {
 
 #[test]
 fn compound_of_new_kinds_round_trips() {
-    // Stress the recursion path in
-    // `apply_mutation` + `collect_patches`
-    // for `Compound` containing the new
-    // variants.
+    // `Compound` applies and restores each of its parts
     let air = trivial_air(N);
     let instance = ProgramInstance::new(N, vec![]);
     let witness = build_witness();
@@ -858,11 +855,11 @@ fn apply_mutation_targets_chiplet_trace() {
     assert_eq!(main_unchanged, 20);
 
     let chiplet_after = match &witness.chiplet_traces[0].columns[0] {
-        TraceColumn::B32(v) => v[1].into_raw().0,
+        TraceColumn::B32(v) => v[1].to_tower().0,
         _ => unreachable!(),
     };
 
-    assert_ne!(chiplet_after, 101);
+    assert_eq!(chiplet_after, 101 ^ 0xFF);
 }
 
 #[test]
@@ -905,4 +902,58 @@ fn flip_caught_by_pin_alone_is_not_counted() {
         &build_witness(),
         ScribbleConfig::default().mutations([MutationKind::FlipSelector]),
     );
+}
+
+#[test]
+fn packed_writes_are_tower_integers() {
+    const VALUE: u128 = 0x0011_2233_4455_6677_8899_AABB_CCDD_EEFF;
+    const ROW: usize = 1;
+
+    let packed = [
+        ColumnType::B8,
+        ColumnType::B16,
+        ColumnType::B32,
+        ColumnType::B64,
+        ColumnType::B128,
+    ];
+
+    for storage in packed {
+        let width = 8 * storage.byte_size();
+        let mut expected = VALUE & (u128::MAX >> (128 - width));
+
+        let trace = TraceBuilder::new(&[storage], NUM_VARS).unwrap().build();
+        let mut witness = ProgramWitness::<F>::new(trace);
+
+        apply_mutation(
+            &mut witness,
+            &Mutation::OutOfBounds {
+                target: Target::Main,
+                col: 0,
+                row: ROW,
+                value: VALUE,
+            },
+        );
+
+        assert_eq!(read_tower(&witness.trace, ROW), expected, "{storage:?}");
+
+        for bit in 0..width {
+            apply_mutation(
+                &mut witness,
+                &Mutation::BitFlip {
+                    target: Target::Main,
+                    col: 0,
+                    row: ROW,
+                    mask: 1 << bit,
+                },
+            );
+
+            expected ^= 1 << bit;
+
+            assert_eq!(
+                read_tower(&witness.trace, ROW),
+                expected,
+                "{storage:?} bit {bit}"
+            );
+        }
+    }
 }
