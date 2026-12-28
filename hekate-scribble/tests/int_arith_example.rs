@@ -2,13 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Layer-1 + Layer-2 scribble coverage for the
-//! IntArithmeticChiplet (u32 mode) from
-//! `hekate-gadgets`. Random shallow tampers
-//! plus hand-crafted exploits that target the
-//! chiplet's load-bearing invariants: opcode
-//! gating, result equality with bit-decomposed
-//! operands, and padding-row shadow columns.
+//! Random tampers and hand-made attacks on the 32-bit integer chiplet
+//! of `hekate-gadgets`. The attacks change one result bit and one opcode.
 
 use hekate_core::trace::{ColumnTrace, ColumnType, TraceBuilder};
 use hekate_gadgets::{
