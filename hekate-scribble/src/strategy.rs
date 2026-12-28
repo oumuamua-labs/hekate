@@ -2,6 +2,36 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
+//! [`mutation_strategy`] draws the tampers of a random run, for use in a proptest of your own.
+//!
+//! # Examples
+//!
+//! ```
+//! # use hekate_core::trace::{ColumnType, TraceBuilder};
+//! # use hekate_math::Block256 as F;
+//! # use hekate_program::ProgramWitness;
+//! use hekate_scribble::strategy::mutation_strategy;
+//! use hekate_scribble::{MutationKind, ScribbleConfig};
+//! use proptest::prop_assert_eq;
+//! use proptest::test_runner::TestRunner;
+//!
+//! # fn main() -> hekate_core::errors::Result<()> {
+//! # let trace = TraceBuilder::new(&[ColumnType::B32; 3], 2)?.build();
+//! # let witness = ProgramWitness::<F>::new(trace);
+//! let config = ScribbleConfig::default().mutations([MutationKind::BitFlip]);
+//! let tampers = mutation_strategy(&witness, &config);
+//!
+//! // The closure is where your own check of each tamper goes
+//! let result = TestRunner::default().run(&tampers, |tamper| {
+//!     prop_assert_eq!(tamper.kind(), Some(MutationKind::BitFlip));
+//!     Ok(())
+//! });
+//!
+//! assert!(result.is_ok());
+//! # Ok(())
+//! # }
+//! ```
+
 use crate::config::ScribbleConfig;
 use crate::mutation::{Mutation, MutationKind};
 use crate::target::Target;
@@ -13,6 +43,7 @@ use proptest::sample::select;
 use proptest::strategy::{BoxedStrategy, Union};
 use std::sync::Arc;
 
+/// The columns and rows of one table that a run may set to zero.
 #[derive(Clone, Debug)]
 struct Segment {
     target: Target,
@@ -20,16 +51,41 @@ struct Segment {
     allowed_rows: Arc<[usize]>,
 }
 
+/// One column of a table and the rows a config allows in it.
 #[derive(Clone, Debug)]
-struct Cell {
+pub(crate) struct ColumnRows {
     target: Target,
     col: usize,
     col_type: ColumnType,
     allowed_rows: Arc<[usize]>,
 }
 
-/// Proptest strategy producing Layer-1
-/// mutations against `witness`.
+impl ColumnRows {
+    /// Gives the allowed rows in ascending order.
+    pub(crate) fn rows(&self) -> &[usize] {
+        &self.allowed_rows
+    }
+
+    /// Counts the bits of one cell.
+    pub(crate) fn width(&self) -> usize {
+        col_mask(self.col_type).count_ones() as usize
+    }
+
+    /// Lists the flips of each single bit at `row`, the lowest bit first.
+    pub(crate) fn bit_flips(&self, row: usize) -> impl Iterator<Item = Mutation> {
+        let (target, col) = (self.target, self.col);
+
+        (0..self.width()).map(move |bit| Mutation::BitFlip {
+            target,
+            col,
+            row,
+            mask: 1 << bit,
+        })
+    }
+}
+
+/// Builds a strategy that draws random tampers of `witness`
+/// within the limits of `config`. It panics if none is left.
 pub fn mutation_strategy<F: TowerField>(
     witness: &ProgramWitness<F, ColumnTrace>,
     config: &ScribbleConfig,
@@ -38,37 +94,37 @@ pub fn mutation_strategy<F: TowerField>(
     let mut subs: Vec<BoxedStrategy<Mutation>> = Vec::new();
 
     if config.is_kind_allowed(MutationKind::BitFlip) {
-        let cells = cells_for(MutationKind::BitFlip, &shapes, config);
-        if !cells.is_empty() {
-            subs.push(bitflip_strategy(cells));
+        let columns = columns_for(MutationKind::BitFlip, &shapes, config);
+        if !columns.is_empty() {
+            subs.push(bitflip_strategy(columns));
         }
     }
 
     if config.is_kind_allowed(MutationKind::OutOfBounds) {
-        let cells = cells_for(MutationKind::OutOfBounds, &shapes, config);
-        if !cells.is_empty() {
-            subs.push(out_of_bounds_strategy(cells));
+        let columns = columns_for(MutationKind::OutOfBounds, &shapes, config);
+        if !columns.is_empty() {
+            subs.push(out_of_bounds_strategy(columns));
         }
     }
 
     if config.is_kind_allowed(MutationKind::FlipSelector) {
-        let cells = cells_for(MutationKind::FlipSelector, &shapes, config);
-        if !cells.is_empty() {
-            subs.push(flip_selector_strategy(cells));
+        let columns = columns_for(MutationKind::FlipSelector, &shapes, config);
+        if !columns.is_empty() {
+            subs.push(flip_selector_strategy(columns));
         }
     }
 
     if config.is_kind_allowed(MutationKind::ColumnUniformWrite) {
-        let cells = cells_for(MutationKind::ColumnUniformWrite, &shapes, config);
-        if !cells.is_empty() {
-            subs.push(column_uniform_write_strategy(cells));
+        let columns = columns_for(MutationKind::ColumnUniformWrite, &shapes, config);
+        if !columns.is_empty() {
+            subs.push(column_uniform_write_strategy(columns));
         }
     }
 
     if config.is_kind_allowed(MutationKind::MonotonicReplace) {
-        let cells = cells_for(MutationKind::MonotonicReplace, &shapes, config);
-        if !cells.is_empty() {
-            subs.push(monotonic_replace_strategy(cells));
+        let columns = columns_for(MutationKind::MonotonicReplace, &shapes, config);
+        if !columns.is_empty() {
+            subs.push(monotonic_replace_strategy(columns));
         }
     }
 
@@ -105,6 +161,15 @@ pub fn mutation_strategy<F: TowerField>(
     Union::new(subs).boxed()
 }
 
+/// Lists the columns `config` allows, each with its allowed rows.
+pub(crate) fn flippable_columns<F: TowerField>(
+    witness: &ProgramWitness<F, ColumnTrace>,
+    config: &ScribbleConfig,
+) -> Vec<ColumnRows> {
+    columns_for(MutationKind::BitFlip, &snapshot(witness, config), config)
+}
+
+/// Lists the tables `config` allows, each with its height and column types.
 fn snapshot<F: TowerField>(
     witness: &ProgramWitness<F, ColumnTrace>,
     config: &ScribbleConfig,
@@ -139,11 +204,12 @@ fn push_shape(
     out.push((target, num_rows, col_types));
 }
 
-fn cells_for(
+/// Lists the columns that `kind` may change, each with its allowed rows.
+fn columns_for(
     kind: MutationKind,
     shapes: &[(Target, usize, Vec<ColumnType>)],
     config: &ScribbleConfig,
-) -> Vec<Cell> {
+) -> Vec<ColumnRows> {
     let mut out = Vec::new();
     for (target, num_rows, col_types) in shapes {
         let allowed_rows: Vec<usize> = (0..*num_rows)
@@ -165,7 +231,7 @@ fn cells_for(
                 continue;
             }
 
-            out.push(Cell {
+            out.push(ColumnRows {
                 target: *target,
                 col,
                 col_type: *t,
@@ -195,48 +261,48 @@ fn col_mask(t: ColumnType) -> u128 {
     }
 }
 
-fn bitflip_strategy(cells: Vec<Cell>) -> BoxedStrategy<Mutation> {
-    select(cells)
-        .prop_flat_map(|cell| {
-            let max = col_mask(cell.col_type);
-            let n = cell.allowed_rows.len();
+fn bitflip_strategy(columns: Vec<ColumnRows>) -> BoxedStrategy<Mutation> {
+    select(columns)
+        .prop_flat_map(|column| {
+            let max = col_mask(column.col_type);
+            let n = column.allowed_rows.len();
 
-            (Just(cell), 0..n, 1u128..=max)
+            (Just(column), 0..n, 1u128..=max)
         })
-        .prop_map(|(cell, row_idx, mask)| Mutation::BitFlip {
-            target: cell.target,
-            col: cell.col,
-            row: cell.allowed_rows[row_idx],
+        .prop_map(|(column, row_idx, mask)| Mutation::BitFlip {
+            target: column.target,
+            col: column.col,
+            row: column.allowed_rows[row_idx],
             mask,
         })
         .boxed()
 }
 
-fn out_of_bounds_strategy(cells: Vec<Cell>) -> BoxedStrategy<Mutation> {
-    select(cells)
-        .prop_flat_map(|cell| {
-            let n = cell.allowed_rows.len();
-            (Just(cell), 0..n, any::<u128>())
+fn out_of_bounds_strategy(columns: Vec<ColumnRows>) -> BoxedStrategy<Mutation> {
+    select(columns)
+        .prop_flat_map(|column| {
+            let n = column.allowed_rows.len();
+            (Just(column), 0..n, any::<u128>())
         })
-        .prop_map(|(cell, row_idx, value)| Mutation::OutOfBounds {
-            target: cell.target,
-            col: cell.col,
-            row: cell.allowed_rows[row_idx],
+        .prop_map(|(column, row_idx, value)| Mutation::OutOfBounds {
+            target: column.target,
+            col: column.col,
+            row: column.allowed_rows[row_idx],
             value,
         })
         .boxed()
 }
 
-fn flip_selector_strategy(cells: Vec<Cell>) -> BoxedStrategy<Mutation> {
-    select(cells)
-        .prop_flat_map(|cell| {
-            let n = cell.allowed_rows.len();
-            (Just(cell), 0..n)
+fn flip_selector_strategy(columns: Vec<ColumnRows>) -> BoxedStrategy<Mutation> {
+    select(columns)
+        .prop_flat_map(|column| {
+            let n = column.allowed_rows.len();
+            (Just(column), 0..n)
         })
-        .prop_map(|(cell, row_idx)| Mutation::FlipSelector {
-            target: cell.target,
-            col: cell.col,
-            row: cell.allowed_rows[row_idx],
+        .prop_map(|(column, row_idx)| Mutation::FlipSelector {
+            target: column.target,
+            col: column.col,
+            row: column.allowed_rows[row_idx],
         })
         .boxed()
 }
@@ -271,29 +337,29 @@ fn duplicate_row_strategy(targets: Vec<(Target, Arc<[usize]>)>) -> BoxedStrategy
         .boxed()
 }
 
-fn column_uniform_write_strategy(cells: Vec<Cell>) -> BoxedStrategy<Mutation> {
-    select(cells)
-        .prop_flat_map(|cell| {
-            let max = col_mask(cell.col_type);
-            (Just(cell), 0u128..=max)
+fn column_uniform_write_strategy(columns: Vec<ColumnRows>) -> BoxedStrategy<Mutation> {
+    select(columns)
+        .prop_flat_map(|column| {
+            let max = col_mask(column.col_type);
+            (Just(column), 0u128..=max)
         })
-        .prop_map(|(cell, value)| Mutation::ColumnUniformWrite {
-            target: cell.target,
-            col: cell.col,
+        .prop_map(|(column, value)| Mutation::ColumnUniformWrite {
+            target: column.target,
+            col: column.col,
             value,
         })
         .boxed()
 }
 
-fn monotonic_replace_strategy(cells: Vec<Cell>) -> BoxedStrategy<Mutation> {
-    select(cells)
-        .prop_flat_map(|cell| {
-            let max = col_mask(cell.col_type);
-            (Just(cell), 0u128..=max, 0u128..=max)
+fn monotonic_replace_strategy(columns: Vec<ColumnRows>) -> BoxedStrategy<Mutation> {
+    select(columns)
+        .prop_flat_map(|column| {
+            let max = col_mask(column.col_type);
+            (Just(column), 0u128..=max, 0u128..=max)
         })
-        .prop_map(|(cell, base, step)| Mutation::MonotonicReplace {
-            target: cell.target,
-            col: cell.col,
+        .prop_map(|(column, base, step)| Mutation::MonotonicReplace {
+            target: column.target,
+            col: column.col,
             base,
             step,
         })

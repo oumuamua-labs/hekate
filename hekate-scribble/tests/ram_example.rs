@@ -2,10 +2,9 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Layer-1 + Layer-2 scribble coverage for the RAM chiplet from `hekate-gadgets`.
-//! Random shallow tampers plus hand-crafted exploits that target the chiplet's
-//! load-bearing invariants: address-sorted ordering, value consistency at the
-//! same address, padding-row shadow columns, and the committed Q_LAST row-position selector.
+//! Random tampers and hand-made attacks on the RAM chiplet of
+//! `hekate-gadgets`. The attacks change a value read back, the address
+//! of an event, and the selectors that mark a row's position.
 
 use hekate_core::trace::{ColumnTrace, TraceBuilder};
 use hekate_gadgets::{CpuMemColumns, MemoryEvent, RamChiplet, generate_ram_trace};

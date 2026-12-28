@@ -33,8 +33,8 @@ Learn more: [oumuamua.dev/hekate](https://oumuamua.dev/hekate)
 > guides at [oumuamua.dev/mobile](https://oumuamua.dev/mobile).
 
 > [!WARNING]
-> This workspace is under aggressive development. APIs, ABIs, and cryptographic signatures will break
-> without notice. Treat it as pre-production software. Every failure we find gets a public postmortem: what broke, how
+> This workspace is under active development. APIs, ABIs, and cryptographic signatures may break
+> without notice. Every failure we find gets a public postmortem: what broke, how
 > we found it and what fixed it.
 
 ### Hardware Support

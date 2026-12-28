@@ -6,7 +6,9 @@ use hekate_core::trace::{ColumnTrace, ColumnType, TraceColumn};
 use hekate_math::{Block32, Block256, Flat};
 use hekate_program::circuit::{Circuit, CircuitProgram};
 use hekate_program::{ProgramInstance, ProgramWitness};
-use hekate_scribble::{ScribbleConfig, assert_all_caught, assert_all_caught_all_targets};
+use hekate_scribble::{
+    ScribbleConfig, assert_all_caught, assert_all_caught_all_targets, escaped_bit_flips,
+};
 
 const NUM_VARS: usize = 2;
 const N: usize = 1 << NUM_VARS;
@@ -60,4 +62,12 @@ fn dirty_witness_panics_before_any_target() {
     let (air, instance, witness) = fixture(1);
 
     assert_all_caught_all_targets(&air, &instance, &witness, ScribbleConfig::default());
+}
+
+#[test]
+#[should_panic(expected = "clean witness fails preflight")]
+fn dirty_witness_panics_before_sweep() {
+    let (air, instance, witness) = fixture(1);
+
+    escaped_bit_flips(&air, &instance, &witness, ScribbleConfig::default());
 }

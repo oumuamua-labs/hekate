@@ -13,7 +13,7 @@ categories = ["cryptography", "development-tools::testing"]
 
 [features]
 default = ["parallel"]
-parallel = ["hekate-sdk/parallel"]
+parallel = ["dep:rayon", "hekate-sdk/parallel"]
 
 [dependencies]
 hekate-math = { workspace = true, features = ["std"] }
@@ -21,6 +21,7 @@ hekate-sdk = { workspace = true, default-features = false, features = ["std", "b
 hekate-core = { workspace = true, default-features = false, features = ["std", "blake3"] }
 hekate-program = { workspace = true, default-features = false, features = ["std"] }
 proptest = "1.5"
+rayon = { workspace = true, optional = true }
 
 [dev-dependencies]
 hekate-gadgets = { path = "../hekate-gadgets", default-features = false, features = ["std", "blake3"] }
