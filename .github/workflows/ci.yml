@@ -331,6 +331,10 @@ jobs:
         name: Nextest
         run: cargo nextest run -p ${{ matrix.crate }} ${{ matrix.test_args }}
 
+      - if: steps.run.outputs.skip == 'false'
+        name: Doc examples
+        run: cargo test --doc -p ${{ matrix.crate }} ${{ matrix.test_args }}
+
   formal:
     name: Formal gate ${{ matrix.gate }}
     needs: changes
