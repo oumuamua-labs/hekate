@@ -2,20 +2,70 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
+//! [`assert_all_caught`] tries random tampers on a witness, and fails
+//! the test if preflight misses one. [`check_single_mutation`] tries
+//! one tamper that you choose and returns its [`Verdict`].
+//!
+//! Random runs and sweeps recheck only the rows that a tamper changed.
+//! The environment variable `HEKATE_SCRIBBLE_ORACLE=both` adds a whole
+//! preflight to every check, which is slower and panics if the two disagree.
+//!
+//! # Examples
+//!
+//! ```
+//! # use hekate_core::errors;
+//! # use hekate_core::trace::{ColumnType, TraceBuilder};
+//! # use hekate_math::{Block32, Block256 as F};
+//! # use hekate_program::circuit::Circuit;
+//! # use hekate_program::{ProgramInstance, ProgramWitness};
+//! use hekate_scribble::check::{Verdict, assert_all_caught, check_single_mutation};
+//! use hekate_scribble::{Mutation, MutationKind, ScribbleConfig, Target};
+//!
+//! # fn main() -> errors::Result<()> {
+//! # let layout = [ColumnType::B32; 3];
+//! # let mut cx = Circuit::<F>::new("XorSum", 4)?;
+//! # cx.schema(&layout);
+//! # let cs = cx.cs();
+//! # cs.constrain(cs.col(0) + cs.col(1) + cs.col(2));
+//! # let program = cx.compile()?;
+//! # let instance = ProgramInstance::new(4, vec![]);
+//! # let mut trace = TraceBuilder::new(&layout, 2)?;
+//! # for (row, sum) in [5, 4, 7, 6].into_iter().enumerate() {
+//! #     trace.set_b32(0, row, Block32(row as u32))?;
+//! #     trace.set_b32(1, row, Block32(5))?;
+//! #     trace.set_b32(2, row, Block32(sum))?;
+//! # }
+//! # let witness = ProgramWitness::new(trace.build());
+//! // Each row of this program holds two words and, in column 2, their sum
+//! let flip = Mutation::BitFlip {
+//!     target: Target::Main,
+//!     col: 2,
+//!     row: 1,
+//!     mask: 1,
+//! };
+//!
+//! let verdict = check_single_mutation(&program, &instance, &witness, &flip);
+//! assert!(matches!(verdict, Verdict::Caught(_)));
+//!
+//! // The rows may trade places, and the run keeps to single-cell kinds
+//! let config = ScribbleConfig::default()
+//!     .mutations([MutationKind::BitFlip, MutationKind::OutOfBounds]);
+//!
+//! assert_all_caught(&program, &instance, &witness, config);
+//! # Ok(())
+//! # }
+//! ```
+
 use crate::apply::apply_mutation;
 use crate::config::ScribbleConfig;
-use crate::mutation::Mutation;
+use crate::mutation::{Mutation, MutationKind};
 use crate::strategy::mutation_strategy;
 use crate::target::Target;
-use hekate_core::errors;
 use hekate_core::trace::{ColumnTrace, Trace, TraceColumn, TraceCompatibleField};
 use hekate_math::{Bit, Block8, Block16, Block32, Block64, Block128, Flat, TowerField};
-use hekate_program::chiplet::ChipletDef;
-use hekate_program::{Air, Program, ProgramInstance, ProgramWitness};
-use hekate_sdk::preflight::{
-    PreflightReport, TableId, check_air_constraints, check_air_rows, check_boundary_constraints,
-    check_bus_multisets, preflight,
-};
+use hekate_program::{Program, ProgramInstance, ProgramWitness};
+use hekate_sdk::preflight::baseline::{Baseline, Judge};
+use hekate_sdk::preflight::{Check, PreflightReport, preflight};
 use proptest::test_runner::{Config as PtConfig, TestCaseError, TestRunner};
 use std::cell::RefCell;
 use std::env;
@@ -24,9 +74,13 @@ const ORACLE_ENV: &str = "HEKATE_SCRIBBLE_ORACLE";
 const PREFLIGHT_FAILED: &str =
     "preflight failed during scribble check (mutation produced invalid trace shape)";
 
+/// How a run judges its tampers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Oracle {
+    /// From the rows that the tamper changed.
     Local,
+
+    /// With a whole preflight as well, and the two must agree.
     Both,
 }
 
@@ -50,6 +104,7 @@ impl Oracle {
     }
 }
 
+/// The value of one cell, in the type of its column.
 #[derive(Clone, Copy)]
 enum CellValue {
     Bit(Bit),
@@ -60,6 +115,7 @@ enum CellValue {
     B128(Flat<Block128>),
 }
 
+/// One cell and the value it held before the tamper.
 struct CellPatch {
     target: Target,
     col: usize,
@@ -67,9 +123,8 @@ struct CellPatch {
     value: CellValue,
 }
 
-/// Restores `witness` on drop so a panic
-/// inside `preflight` cannot leak mutated
-/// state into the next proptest case.
+/// A tampered witness whose cells are put back on drop, which
+/// keeps a panic in preflight from leaking into the next case.
 struct RestoreGuard<'a, F: TraceCompatibleField> {
     witness: &'a mut ProgramWitness<F, ColumnTrace>,
     patches: Vec<CellPatch>,
@@ -83,18 +138,105 @@ impl<'a, F: TraceCompatibleField> Drop for RestoreGuard<'a, F> {
 
 /// One tamper's outcome on a witness that passes preflight.
 pub enum Verdict<F> {
-    /// Preflight reports the violations that catch it.
+    /// Preflight fails, and its report says where.
     Caught(PreflightReport<F>),
 
-    /// Preflight is clean: a soundness gap in the AIR.
+    /// Preflight passes. Either a constraint is missing or the change is allowed.
     Escaped,
 
-    /// The tamper rewrites every cell to its own value.
+    /// Every cell kept its value, which leaves nothing to judge.
     Unchanged,
 }
 
-/// Apply `mutation` to a fresh copy of `witness`
-/// and run preflight. `witness` must pass preflight.
+/// A [`Verdict`] with the failed check in place of the full report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// The first check that fails.
+    Caught(Check),
+
+    /// No check fails.
+    Escaped,
+
+    /// Every cell kept its value.
+    Unchanged,
+}
+
+/// A scratch copy of the witness, with the judge of the tampers made to it.
+pub(crate) struct CaseRunner<'a, P, F: TraceCompatibleField> {
+    air: &'a P,
+    instance: &'a ProgramInstance<F>,
+    oracle: Oracle,
+    judge: Judge<'a, F>,
+    witness: ProgramWitness<F, ColumnTrace>,
+}
+
+impl<'a, P, F> CaseRunner<'a, P, F>
+where
+    P: Program<F>,
+    F: TraceCompatibleField,
+{
+    /// Copies `witness`, the one `baseline` was prepared from.
+    pub(crate) fn new(
+        air: &'a P,
+        instance: &'a ProgramInstance<F>,
+        witness: &ProgramWitness<F, ColumnTrace>,
+        baseline: &'a Baseline<'a, F>,
+    ) -> Self {
+        Self {
+            air,
+            instance,
+            oracle: Oracle::from_env(),
+            judge: baseline.judge(),
+            witness: clone_witness(witness),
+        }
+    }
+
+    /// Applies `mutation`, judges the result and puts the witness back.
+    pub(crate) fn run(&mut self, mutation: &Mutation) -> Outcome {
+        let Self {
+            air,
+            instance,
+            oracle,
+            judge,
+            witness,
+        } = self;
+
+        let caught = check_in_place(witness, mutation, |tampered, patches| {
+            let full = || preflight(*air, instance, tampered).expect(PREFLIGHT_FAILED);
+
+            // The judge takes one table and a `Compound` may write several
+            let target = patches[0].target;
+            if patches.iter().any(|patch| patch.target != target) {
+                return full().first_failure();
+            }
+
+            let rows = patches.iter().map(|patch| patch.row);
+            let local = judge
+                .first_failure(tampered, target.into(), rows)
+                .expect(PREFLIGHT_FAILED);
+
+            if *oracle == Oracle::Both {
+                let report = full();
+                assert_eq!(
+                    local,
+                    report.first_failure(),
+                    "scribble: local and full oracles disagree on {mutation:?}\nfull:\n{report}"
+                );
+            }
+
+            local
+        });
+
+        match caught {
+            None => Outcome::Unchanged,
+            Some(None) => Outcome::Escaped,
+            Some(Some(check)) => Outcome::Caught(check),
+        }
+    }
+}
+
+/// Applies `mutation` to a copy of `witness` and runs preflight on it.
+/// If `witness` itself fails preflight, every tamper looks caught.
 pub fn check_single_mutation<P, F>(
     air: &P,
     instance: &ProgramInstance<F>,
@@ -106,16 +248,21 @@ where
     F: TraceCompatibleField,
 {
     let mut scratch = clone_witness(witness);
-    check_in_place(&mut scratch, mutation, |tampered, _| {
+
+    let report = check_in_place(&mut scratch, mutation, |tampered, _| {
         preflight(air, instance, tampered).expect(PREFLIGHT_FAILED)
-    })
+    });
+
+    match report {
+        None => Verdict::Unchanged,
+        Some(report) if report.is_clean() => Verdict::Escaped,
+        Some(report) => Verdict::Caught(report),
+    }
 }
 
-/// Run `config.case_count()` proptest cases against `(air, instance, witness)`,
-/// failing the test with the shrunk minimal `Mutation` if any tamper escapes.
-/// Panics before the first case when `witness` fails preflight.
-/// `HEKATE_SCRIBBLE_ORACLE=both` also runs the full
-/// preflight per case and panics where verdicts differ.
+/// Tries random tampers on `witness`, which must pass preflight itself, and
+/// fails the test with the smallest one that preflight misses. `config` sets
+/// how many to try and which tables, columns, rows and kinds to draw from.
 pub fn assert_all_caught<P, F>(
     air: &P,
     instance: &ProgramInstance<F>,
@@ -125,19 +272,12 @@ pub fn assert_all_caught<P, F>(
     P: Program<F>,
     F: TraceCompatibleField,
 {
-    assert_clean_baseline(air, instance, witness);
-    assert_cases_caught(air, instance, witness, config);
+    let baseline = clean_baseline(air, instance, witness);
+    assert_cases_caught(air, instance, witness, &baseline, config);
 }
 
-/// Run [`assert_all_caught`] once per
-/// target derived from the witness:
-/// `Target::Main` followed by `Target::Chiplet(i)`
-/// for every chiplet trace present.
-///
-/// Any per-target filter on `config` is
-/// overridden by the loop; pass a config
-/// configured for kinds, cases, and column
-/// filters only.
+/// Runs [`assert_all_caught`] on the main trace and then on each chiplet.
+/// Every table gets the full number of cases, whatever targets `config` has.
 pub fn assert_all_caught_all_targets<P, F>(
     air: &P,
     instance: &ProgramInstance<F>,
@@ -147,73 +287,61 @@ pub fn assert_all_caught_all_targets<P, F>(
     P: Program<F>,
     F: TraceCompatibleField,
 {
-    assert_clean_baseline(air, instance, witness);
-
+    let baseline = clean_baseline(air, instance, witness);
     let n = witness.chiplet_traces.len();
+
     for target in std::iter::once(Target::Main).chain((0..n).map(Target::Chiplet)) {
-        assert_cases_caught(air, instance, witness, config.clone().target(target));
+        let config = config.clone().target(target);
+        assert_cases_caught(air, instance, witness, &baseline, config);
     }
 }
 
-fn assert_clean_baseline<P, F>(
+/// Prepares `witness` for judging tampers, and panics if it fails preflight.
+pub(crate) fn clean_baseline<'a, P, F>(
     air: &P,
-    instance: &ProgramInstance<F>,
-    witness: &ProgramWitness<F, ColumnTrace>,
-) where
+    instance: &'a ProgramInstance<F>,
+    witness: &'a ProgramWitness<F, ColumnTrace>,
+) -> Baseline<'a, F>
+where
     P: Program<F>,
     F: TraceCompatibleField,
 {
-    let report = preflight(air, instance, witness).expect("preflight failed on the clean witness");
-
-    assert!(
-        report.is_clean(),
-        "scribble: clean witness fails preflight, every tamper would count as caught\n{report}"
-    );
+    match Baseline::new(air, instance, witness).expect("preflight failed on the clean witness") {
+        Ok(baseline) => baseline,
+        Err(report) => panic!(
+            "scribble: clean witness fails preflight, every tamper would count as caught\n{report}"
+        ),
+    }
 }
 
+/// Draws the tampers of one run and panics with the smallest that escapes.
 fn assert_cases_caught<P, F>(
     air: &P,
     instance: &ProgramInstance<F>,
     witness: &ProgramWitness<F, ColumnTrace>,
+    baseline: &Baseline<'_, F>,
     config: ScribbleConfig,
 ) where
     P: Program<F>,
     F: TraceCompatibleField,
 {
     let strategy = mutation_strategy(witness, &config);
+
     let mut runner = TestRunner::new(PtConfig {
         cases: config.case_count(),
         ..PtConfig::default()
     });
 
-    let oracle = Oracle::from_env();
-    let chiplet_defs = air
-        .chiplet_defs()
-        .expect("chiplet_defs failed on the clean witness's program");
-
-    let scratch = RefCell::new(clone_witness(witness));
-
+    let cases = RefCell::new(CaseRunner::new(air, instance, witness, baseline));
     let result = runner.run(&strategy, |mutation: Mutation| {
-        let mut tampered = scratch.borrow_mut();
-        let verdict = check_in_place(&mut tampered, &mutation, |witness, patches| {
-            judge_case(
-                air,
-                instance,
-                &chiplet_defs,
-                oracle,
-                witness,
-                patches,
-                &mutation,
-            )
-        });
-
-        match verdict {
-            Verdict::Caught(report) if pinned_only(&mutation, &report) => {
+        let flips_selector = mutation.kind() == Some(MutationKind::FlipSelector);
+        match cases.borrow_mut().run(&mutation) {
+            Outcome::Caught(Check::FixedColumn) if flips_selector => {
                 Err(TestCaseError::reject("the pin alone catches the flip"))
             }
-            Verdict::Caught(_) => Ok(()),
-            Verdict::Escaped => Err(TestCaseError::fail("mutation escaped preflight")),
-            Verdict::Unchanged => Err(TestCaseError::reject("mutation changes no cell")),
+            Outcome::Caught(_) => Ok(()),
+            Outcome::Escaped => Err(TestCaseError::fail("mutation escaped preflight")),
+            Outcome::Unchanged => Err(TestCaseError::reject("mutation changes no cell")),
         }
     });
 
@@ -222,11 +350,13 @@ fn assert_cases_caught<P, F>(
     }
 }
 
-fn check_in_place<F>(
+/// Applies `mutation`, hands the changed witness to `judge` and
+/// puts it back. Gives `None` without judging if no cell changed.
+fn check_in_place<F, R>(
     witness: &mut ProgramWitness<F, ColumnTrace>,
     mutation: &Mutation,
-    judge: impl FnOnce(&ProgramWitness<F, ColumnTrace>, &[CellPatch]) -> PreflightReport<F>,
-) -> Verdict<F>
+    judge: impl FnOnce(&ProgramWitness<F, ColumnTrace>, &[CellPatch]) -> R,
+) -> Option<R>
 where
     F: TraceCompatibleField,
 {
@@ -236,145 +366,14 @@ where
     apply_mutation(guard.witness, mutation);
 
     if is_noop(guard.witness, &guard.patches) {
-        return Verdict::Unchanged;
+        return None;
     }
 
-    let report = judge(guard.witness, &guard.patches);
-
-    drop(guard);
-
-    match report.is_clean() {
-        true => Verdict::Escaped,
-        false => Verdict::Caught(report),
-    }
+    Some(judge(guard.witness, &guard.patches))
 }
 
-fn judge_case<P, F>(
-    air: &P,
-    instance: &ProgramInstance<F>,
-    chiplet_defs: &[ChipletDef<F>],
-    oracle: Oracle,
-    witness: &ProgramWitness<F, ColumnTrace>,
-    patches: &[CellPatch],
-    mutation: &Mutation,
-) -> PreflightReport<F>
-where
-    P: Program<F>,
-    F: TraceCompatibleField,
-{
-    let local =
-        local_report(air, instance, chiplet_defs, witness, patches).expect(PREFLIGHT_FAILED);
-
-    match oracle {
-        Oracle::Local => {}
-        Oracle::Both => {
-            let full = preflight(air, instance, witness).expect(PREFLIGHT_FAILED);
-
-            assert_eq!(
-                local.is_clean(),
-                full.is_clean(),
-                "scribble: local and full oracles disagree on {mutation:?}\nlocal:\n{local}\nfull:\n{full}"
-            );
-        }
-    }
-
-    local
-}
-
-fn local_report<P, F>(
-    air: &P,
-    instance: &ProgramInstance<F>,
-    chiplet_defs: &[ChipletDef<F>],
-    witness: &ProgramWitness<F, ColumnTrace>,
-    patches: &[CellPatch],
-) -> errors::Result<PreflightReport<F>>
-where
-    P: Program<F>,
-    F: TraceCompatibleField,
-{
-    let chiplet_instance = ProgramInstance::new(1, vec![]);
-
-    let mut report = PreflightReport::new();
-    for (target, rows) in written_rows(witness, patches) {
-        match target {
-            Target::Main => check_table(
-                air,
-                instance,
-                &witness.trace,
-                TableId::Main,
-                &rows,
-                &mut report,
-            )?,
-            Target::Chiplet(i) => check_table(
-                &chiplet_defs[i],
-                &chiplet_instance,
-                &witness.chiplet_traces[i],
-                TableId::Chiplet(i),
-                &rows,
-                &mut report,
-            )?,
-        }
-    }
-
-    check_bus_multisets(air, chiplet_defs, witness, &mut report)?;
-
-    Ok(report)
-}
-
-fn check_table<A, F>(
-    air: &A,
-    instance: &ProgramInstance<F>,
-    trace: &ColumnTrace,
-    table: TableId,
-    rows: &[usize],
-    report: &mut PreflightReport<F>,
-) -> errors::Result<()>
-where
-    A: Air<F>,
-    F: TraceCompatibleField,
-{
-    match rows.len() >= 1 << trace.num_vars {
-        true => check_air_constraints(air, trace, table, report)?,
-        false => check_air_rows(air, trace, table, rows, report)?,
-    }
-
-    check_boundary_constraints(air, instance, trace, table, report)
-}
-
-fn written_rows<F: TraceCompatibleField>(
-    witness: &ProgramWitness<F, ColumnTrace>,
-    patches: &[CellPatch],
-) -> Vec<(Target, Vec<usize>)> {
-    let mut tables: Vec<(Target, Vec<usize>)> = Vec::new();
-    for patch in patches {
-        let num_rows = 1usize << patch.target.resolve(witness).num_vars;
-
-        let idx = match tables
-            .iter()
-            .position(|(target, _)| *target == patch.target)
-        {
-            Some(idx) => idx,
-            None => {
-                tables.push((patch.target, Vec::new()));
-
-                tables.len() - 1
-            }
-        };
-
-        tables[idx].1.push(patch.row);
-        tables[idx].1.push((patch.row + num_rows - 1) % num_rows);
-    }
-
-    for (_, rows) in &mut tables {
-        rows.sort_unstable();
-        rows.dedup();
-    }
-
-    tables
-}
-
-/// Mirror of `ProgramWitness`'s public fields;
-/// upstream additions will silently drop here.
+/// Copies a `ProgramWitness`, which has no `Clone`, field by field.
+/// A field added to it is lost here until this function copies it.
 fn clone_witness<F, T>(witness: &ProgramWitness<F, T>) -> ProgramWitness<F, T>
 where
     F: TowerField,
@@ -383,6 +382,7 @@ where
     ProgramWitness::new(witness.trace.clone()).with_chiplets(witness.chiplet_traces.clone())
 }
 
+/// Records every cell that `mutation` writes, with the value it holds now.
 fn snapshot_for_mutation<F: TraceCompatibleField>(
     witness: &ProgramWitness<F, ColumnTrace>,
     mutation: &Mutation,
@@ -529,13 +529,7 @@ fn write_cell(column: &mut TraceColumn, row: usize, value: CellValue) {
     }
 }
 
-fn pinned_only<F>(mutation: &Mutation, report: &PreflightReport<F>) -> bool {
-    matches!(mutation, Mutation::FlipSelector { .. })
-        && report.constraint_violations.is_empty()
-        && report.boundary_violations.is_empty()
-        && report.bus_diagnostics.is_empty()
-}
-
+/// Tests whether every recorded cell still holds its value.
 fn is_noop<F: TraceCompatibleField>(
     witness: &ProgramWitness<F, ColumnTrace>,
     patches: &[CellPatch],
@@ -562,10 +556,48 @@ fn cell_equal(column: &TraceColumn, row: usize, value: CellValue) -> bool {
 mod tests {
     use super::*;
     use hekate_core::trace::ColumnType;
-    use hekate_program::circuit::Circuit;
+    use hekate_program::chiplet::ChipletDef;
+    use hekate_program::circuit::{Circuit, CircuitProgram};
 
     const NUM_VARS: usize = 3;
     const N: usize = 1 << NUM_VARS;
+
+    type F = Block128;
+
+    /// Builds a free column in main beside a chiplet column held at zero.
+    fn free_main_and_zero_chiplet() -> (CircuitProgram<F>, ProgramInstance<F>, ProgramWitness<F>) {
+        let mut zero = Circuit::<F>::new("ZeroColumn", N).unwrap();
+        zero.column(ColumnType::B32);
+
+        let cs = zero.cs();
+        cs.constrain(cs.col(0));
+
+        let mut free = Circuit::<F>::new("FreeColumn", N).unwrap();
+
+        free.column(ColumnType::B32);
+        free.attach(ChipletDef::from_air(&zero.compile().unwrap()).unwrap());
+
+        let mut trace = ColumnTrace::new(NUM_VARS).unwrap();
+
+        trace
+            .add_column(TraceColumn::B32(vec![Flat::from_raw(Block32(0)); N]))
+            .unwrap();
+
+        (
+            free.compile().unwrap(),
+            ProgramInstance::new(N, vec![]),
+            ProgramWitness::new(trace.clone()).with_chiplets(vec![trace]),
+        )
+    }
+
+    fn flip(target: Target, row: usize) -> Mutation {
+        Mutation::BitFlip {
+            target,
+            col: 0,
+            row,
+            mask: 1,
+        }
+    }
 
     #[test]
     fn oracle_reads_local_and_both() {
@@ -583,40 +615,29 @@ mod tests {
     #[test]
     #[should_panic(expected = "local and full oracles disagree")]
     fn both_oracle_panics_when_verdicts_differ() {
-        let mut cx = Circuit::<Block128>::new("ZeroColumn", N).unwrap();
-        cx.column(ColumnType::B32);
+        let (air, instance, witness) = free_main_and_zero_chiplet();
+        let baseline = clean_baseline(&air, &instance, &witness);
 
-        let cs = cx.cs();
-        cs.constrain(cs.col(0));
+        let mut cases = CaseRunner::new(&air, &instance, &witness, &baseline);
+        cases.oracle = Oracle::Both;
 
-        let air = cx.compile().unwrap();
+        // The judge never hears of this flip, and a whole preflight catches it
+        apply_mutation(&mut cases.witness, &flip(Target::Chiplet(0), 5));
 
-        let mut x = vec![Flat::from_raw(Block32(0)); N];
-        x[5] = Flat::from_raw(Block32(1));
+        cases.run(&flip(Target::Main, 1));
+    }
 
-        let mut trace = ColumnTrace::new(NUM_VARS).unwrap();
-        trace.add_column(TraceColumn::B32(x)).unwrap();
+    #[test]
+    fn compound_over_two_tables_caught() {
+        let (air, instance, witness) = free_main_and_zero_chiplet();
+        let baseline = clean_baseline(&air, &instance, &witness);
 
-        let witness = ProgramWitness::new(trace);
-        let instance = ProgramInstance::new(N, vec![]);
+        let mut cases = CaseRunner::new(&air, &instance, &witness, &baseline);
 
-        let mutation = Mutation::BitFlip {
-            target: Target::Main,
-            col: 0,
-            row: 1,
-            mask: 1,
-        };
+        let main = flip(Target::Main, 1);
+        let both = Mutation::Compound(vec![main.clone(), flip(Target::Chiplet(0), 5)]);
 
-        let patches = snapshot_for_mutation(&witness, &mutation);
-
-        judge_case(
-            &air,
-            &instance,
-            &[],
-            Oracle::Both,
-            &witness,
-            &patches,
-            &mutation,
-        );
+        assert_eq!(cases.run(&both), Outcome::Caught(Check::Constraint));
+        assert_eq!(cases.run(&main), Outcome::Escaped);
     }
 }
