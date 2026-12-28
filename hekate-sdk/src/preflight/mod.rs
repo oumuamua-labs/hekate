@@ -2,6 +2,59 @@
 // SPDX-FileCopyrightText: 2026 Oumuamua Labs <info@oumuamua.dev>
 // SPDX-License-Identifier: AGPL-3.0-only
 
+//! [`preflight()`] checks a witness against its program before you spend
+//! a proof on it, and its report names every constraint, boundary cell,
+//! fixed column and bus that fails. It evaluates each constraint on every
+//! row of the trace and checks that each bus balances between tables.
+//!
+//! A clean report says that the trace meets the constraints you wrote.
+//! One you left out never fails, and `hekate-scribble` looks for those.
+//!
+//! # Examples
+//!
+//! ```
+//! use hekate_core::trace::{ColumnType, TraceBuilder};
+//! use hekate_math::{Block32, Block256 as F};
+//! use hekate_program::circuit::Circuit;
+//! use hekate_program::{ProgramInstance, ProgramWitness};
+//! use hekate_sdk::preflight;
+//!
+//! # fn main() -> hekate_core::errors::Result<()> {
+//! // On each of four rows SUM is A + B, and + is XOR in a binary field
+//! let layout = [ColumnType::B32; 3];
+//! let mut cx = Circuit::<F>::new("XorSum", 4)?;
+//! cx.schema(&layout);
+//!
+//! let cs = cx.cs();
+//! cs.constrain_named("sum", cs.col(0) + cs.col(1) + cs.col(2));
+//!
+//! let program = cx.compile()?;
+//! let instance = ProgramInstance::new(4, vec![]);
+//!
+//! // A is the row index, B is 5, and row 2 holds the sum given
+//! let check = |sum: u32| {
+//!     let mut trace = TraceBuilder::new(&layout, 2)?;
+//!     for (row, sum) in [5, 4, sum, 6].into_iter().enumerate() {
+//!         trace.set_b32(0, row, Block32(row as u32))?;
+//!         trace.set_b32(1, row, Block32(5))?;
+//!         trace.set_b32(2, row, Block32(sum))?;
+//!     }
+//!
+//!     preflight(&program, &instance, &ProgramWitness::new(trace.build()))
+//! };
+//!
+//! let report = check(7)?;
+//! assert!(report.is_clean(), "{report}");
+//!
+//! // A wrong sum fails its constraint, by name and on its row
+//! let report = check(0)?;
+//! let violation = &report.constraint_violations[0];
+//!
+//! assert_eq!((violation.label, violation.row_idx), (Some("sum"), 2));
+//! # Ok(())
+//! # }
+//! ```
+
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -25,75 +78,112 @@ use hekate_program::{
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
+pub mod baseline;
+
 const MAX_REPORTED_MISMATCH_ROWS: usize = 32;
 const BUS_CHUNK_ROWS: usize = 1 << 12;
 
 const FMT_MAX_ROW_PREVIEW: usize = 8;
 const FMT_MAX_MISMATCH_PREVIEW: usize = 16;
 
+/// The failing constraints and fixed cells of one table.
 type AirViolations<F> = (Vec<ConstraintViolation<F>>, Vec<FixedColumnViolation<F>>);
 
+/// The label and the failing rows of each constraint, by its table and its index there.
 type GroupedConstraintRows = BTreeMap<(TableId, usize), (Option<&'static str>, Vec<usize>)>;
 
+/// A constraint that is not zero on one row of a table.
 pub struct ConstraintViolation<F> {
+    /// The table the constraint belongs to.
     pub table: TableId,
+
+    /// The constraint's index among the roots of the table's `ConstraintAst`.
     pub constraint_idx: usize,
+
+    /// The name `constrain_named` gave it, `None` for an unnamed one.
     pub label: Option<&'static str>,
+
+    /// The failing row. The wrong cell is on this row or on the next.
     pub row_idx: usize,
+
+    /// The value the constraint takes there.
     pub value: Flat<F>,
 }
 
+/// A cell that differs from the value a boundary constraint pins it to.
 pub struct BoundaryViolation<F> {
+    /// The table the cell belongs to.
     pub table: TableId,
+
+    /// The index of the boundary constraint in the table's list.
     pub bc_idx: usize,
+
+    /// The cell's row.
     pub row_idx: usize,
+
+    /// The cell's virtual column.
     pub col_idx: usize,
+
+    /// The value the trace holds.
     pub actual: Flat<F>,
+
+    /// The pinned value, a constant or a public input.
     pub expected: Flat<F>,
 }
 
+/// A cell of a fixed column that differs from the column's shape.
 pub struct FixedColumnViolation<F> {
+    /// The table the cell belongs to.
     pub table: TableId,
+
+    /// The index of the pin in the table's `fixed_columns()`.
     pub pin_idx: usize,
+
+    /// The fixed column, by its virtual index.
     pub col_idx: usize,
+
+    /// The cell's row.
     pub row_idx: usize,
+
+    /// The value the trace holds.
     pub actual: Flat<F>,
+
+    /// The value the shape has on this row.
     pub expected: Flat<F>,
 }
 
-/// `bus_imbalance` mirrors runtime LogUp closure
-/// `Σ_e claimed_sum_e = 0` (char-2). `mismatching_rows`
-/// is the stricter Lookup pointwise check.
+/// A bus that fails, with its endpoints and the reasons.
 pub struct BusDiagnostic<F> {
+    /// The id all the endpoints share.
     pub bus_id: String,
+
+    /// The kind the first endpoint declares.
     pub kind: BusKind,
+
+    /// One entry per bus spec, the main table's first.
     pub endpoints: Vec<BusEndpoint<F>>,
 
-    /// Bus closure failed:
-    /// `XOR_e claimed_sum_e != 0` across endpoints.
-    /// Topology-agnostic; correct for any N-endpoint
-    /// bus (1-SEND + N-1 RECVs, chiplet<>chiplet, etc.).
+    /// The endpoints' claimed sums fail to cancel,
+    /// and some key of one side has no match on the other.
     pub bus_imbalance: bool,
 
-    /// Lookup-only:
-    /// row indices where endpoint `h` values fail the pointwise
-    /// XOR-to-zero check. Permutation buses leave this empty
-    /// and signal via `bus_imbalance` instead.
+    /// The first rows where the endpoints of a `Lookup` bus differ.
+    /// A `Permutation` bus matches keys in any order and leaves it empty.
     pub mismatching_rows: Vec<usize>,
 
-    /// Endpoints on this bus_id disagree on `BusKind`.
+    /// The endpoints declare different kinds.
     pub kind_conflict: bool,
 
-    /// Emit rows whose row-index clock sources fold to
-    /// one value. The rest of the key is witness-derived.
+    /// For each endpoint whose row-index clock is too narrow for the trace,
+    /// its table and two emitting rows that share a clock value.
     pub clock_collisions: Vec<(TableId, usize, usize)>,
 
-    /// No endpoint emits:
-    /// balanced, and enforcing nothing.
+    /// No endpoint emits on any row. The bus balances and checks nothing.
     pub inert: bool,
 }
 
 impl<F> BusDiagnostic<F> {
+    /// Tests whether any check of the bus failed.
     pub fn has_failures(&self) -> bool {
         self.bus_imbalance
             || self.kind_conflict
@@ -103,24 +193,33 @@ impl<F> BusDiagnostic<F> {
     }
 }
 
+/// One end of a bus, a single bus spec of one table.
 pub struct BusEndpoint<F> {
+    /// The table that declares the spec.
     pub source: TableId,
+
+    /// The table's height.
     pub row_count: usize,
+
+    /// The number of rows that emit, whose selector is not zero.
     pub active_rows: usize,
 
-    /// `Π_{active row} (γ + key_row)`. Informational
-    /// only, pairwise equality of products across
-    /// endpoints is the wrong predicate for N ≥ 3.
+    /// The product of `γ + key` over the emitting rows, shown for
+    /// comparison. Only `claimed_sum` decides whether a bus balances.
     pub product: Flat<F>,
 
-    /// `XOR_{active row} 1 / (γ + key_row)` in char-2.
-    /// The bus closes iff `XOR_e claimed_sum_e == 0`.
+    /// The sum of `selector / (γ + key)` over the emitting rows.
+    /// A bus balances when its endpoints' sums add up to zero.
     pub claimed_sum: Flat<F>,
 }
 
+/// A table of the program, the main trace or one of its chiplets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TableId {
+    /// The main trace.
     Main,
+
+    /// The chiplet at this index of `chiplet_defs`.
     Chiplet(usize),
 }
 
@@ -133,14 +232,40 @@ impl fmt::Display for TableId {
     }
 }
 
+/// One of the checks preflight runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    /// Every constraint is zero on every row.
+    Constraint,
+
+    /// Every boundary cell holds its pinned value.
+    Boundary,
+
+    /// Every bus passes all the checks of a [`BusDiagnostic`].
+    Bus,
+
+    /// Every fixed column follows its shape.
+    FixedColumn,
+}
+
+/// Everything preflight found wrong with a witness, readable
+/// as fields or printed as text. A clean report has no entries.
 pub struct PreflightReport<F> {
+    /// One entry per failing constraint and row.
     pub constraint_violations: Vec<ConstraintViolation<F>>,
+
+    /// One entry per boundary cell that holds another value.
     pub boundary_violations: Vec<BoundaryViolation<F>>,
+
+    /// One entry per fixed column cell off its shape.
     pub fixed_column_violations: Vec<FixedColumnViolation<F>>,
+
+    /// One entry per failing bus.
     pub bus_diagnostics: Vec<BusDiagnostic<F>>,
 }
 
 impl<F> PreflightReport<F> {
+    /// Starts an empty report, which the `check_*` functions add to.
     pub fn new() -> Self {
         Self {
             constraint_violations: Vec::new(),
@@ -150,11 +275,24 @@ impl<F> PreflightReport<F> {
         }
     }
 
+    /// Tests whether every check passed.
     pub fn is_clean(&self) -> bool {
-        self.constraint_violations.is_empty()
-            && self.boundary_violations.is_empty()
-            && self.fixed_column_violations.is_empty()
-            && self.bus_diagnostics.is_empty()
+        self.first_failure().is_none()
+    }
+
+    /// Names the first check that failed, in the order [`Check`] lists them.
+    pub fn first_failure(&self) -> Option<Check> {
+        if !self.constraint_violations.is_empty() {
+            Some(Check::Constraint)
+        } else if !self.boundary_violations.is_empty() {
+            Some(Check::Boundary)
+        } else if !self.bus_diagnostics.is_empty() {
+            Some(Check::Bus)
+        } else if !self.fixed_column_violations.is_empty() {
+            Some(Check::FixedColumn)
+        } else {
+            None
+        }
     }
 }
 
@@ -164,6 +302,8 @@ impl<F> Default for PreflightReport<F> {
     }
 }
 
+/// Evaluates every constraint and fixed column of one table
+/// on every row, and adds each violation to `report`.
 pub fn check_air_constraints<F, P, T>(
     air: &P,
     trace: &T,
@@ -183,9 +323,10 @@ where
     Ok(())
 }
 
-/// Checks constraints and fixed columns at `rows`
-/// only, each once in ascending order, and errors
-/// on a row at or past the trace height.
+/// Evaluates every constraint and fixed column of one table on `rows` alone.
+///
+/// # Errors
+/// A row at or past the trace height.
 pub fn check_air_rows<F, P, T>(
     air: &P,
     trace: &T,
@@ -218,6 +359,7 @@ where
     Ok(())
 }
 
+/// Buffers reused from row to row while a table is evaluated.
 struct RowScratch<F: TowerField> {
     current_row: Vec<Flat<F>>,
     next_row: Vec<Flat<F>>,
@@ -236,6 +378,8 @@ impl<F: TowerField> RowScratch<F> {
     }
 }
 
+/// Evaluates the constraints and fixed columns of one table on one row.
+/// The constraints read what a fixed cell of that row should hold.
 #[allow(clippy::too_many_arguments)]
 fn evaluate_air_row<F, P, T>(
     air: &P,
@@ -329,6 +473,7 @@ where
     Ok(())
 }
 
+/// Evaluates one table on `rows`, or on every row if `rows` is `None`.
 fn collect_air_violations<F, P, T>(
     air: &P,
     trace: &T,
@@ -463,6 +608,7 @@ where
     }
 }
 
+/// Packs one row of `columns` into `buf`, as `Air::parse_virtual_row` reads it.
 pub fn extract_row_bytes(columns: &[TraceColumn], row_idx: usize, buf: &mut Vec<u8>) {
     buf.clear();
 
@@ -478,6 +624,8 @@ pub fn extract_row_bytes(columns: &[TraceColumn], row_idx: usize, buf: &mut Vec<
     }
 }
 
+/// Compares every boundary cell of one table with its constant
+/// or public input, and adds each difference to `report`.
 pub fn check_boundary_constraints<F, P, T>(
     air: &P,
     instance: &ProgramInstance<F>,
@@ -527,9 +675,7 @@ where
 
         let actual: Flat<F> = if has_expansion {
             extract_row_bytes(columns, bc.row_idx, &mut row_bytes);
-
             virtual_row.clear();
-
             air.parse_virtual_row(&row_bytes, &mut virtual_row);
 
             virtual_row[bc.col_idx]
@@ -554,6 +700,8 @@ where
     Ok(())
 }
 
+/// Checks the constraints, fixed columns and boundary
+/// cells of every chiplet against its own trace.
 pub fn check_chiplet_constraints<F>(
     chiplet_defs: &[ChipletDef<F>],
     chiplet_traces: &[hekate_core::trace::ColumnTrace],
@@ -600,20 +748,34 @@ where
 // BUS MULTISET DIAGNOSTIC
 // =================================================================
 
+/// An evaluated endpoint, waiting for the others of its bus.
 struct BusEndpointAccum<F> {
+    /// The table that declares the spec.
     source: TableId,
+
+    /// The kind the spec declares.
     kind: BusKind,
+
+    /// The table's height.
     row_count: usize,
+
+    /// The number of rows that emit.
     active_rows: usize,
+
+    /// The product of `γ + key` over the emitting rows.
     product: Flat<F>,
+
+    /// The sum of `selector / (γ + key)` over the emitting rows.
     claimed_sum: Flat<F>,
 
-    /// Empty unless `kind == Lookup`.
+    /// The `h` of every row, empty unless `kind` is `Lookup`.
     h_rows: Vec<Flat<F>>,
 
+    /// Two emitting rows that share a clock value, if there are any.
     clock_collision: Option<(usize, usize)>,
 }
 
+/// What evaluating one endpoint over its whole table gives.
 struct EndpointStats<F> {
     product: Flat<F>,
     claimed_sum: Flat<F>,
@@ -623,6 +785,8 @@ struct EndpointStats<F> {
     clock_collision: Option<(usize, usize)>,
 }
 
+/// The columns of one table as its bus specs read them,
+/// through the table's expander if it has one.
 enum BusColumns<'a, F: TraceCompatibleField, T> {
     Virtual(Vec<PolyVariant<'a, F>>),
     Physical(&'a T),
@@ -650,6 +814,7 @@ impl<'a, F: TraceCompatibleField, T: Trace> BusColumns<'a, F, T> {
         }
     }
 
+    /// Adds both selectors of `spec` on `row`. A row that gives zero does not emit.
     fn selector(&self, spec: &PermutationCheckSpec, row: usize) -> errors::Result<Flat<F>> {
         let s_send = match spec.selector {
             Some(col) => self.get(col, row)?,
@@ -665,6 +830,69 @@ impl<'a, F: TraceCompatibleField, T: Trace> BusColumns<'a, F, T> {
     }
 }
 
+/// The parts of an endpoint's key that come from its spec
+/// and its rank clock, the same whatever the cells hold.
+struct EndpointKey<F> {
+    /// γ, with the tag of the bus added on a `Permutation` bus.
+    constant: Flat<F>,
+
+    /// The challenge β, whose powers weigh the slots of the key.
+    beta: Flat<F>,
+
+    /// The rank clock of each row, empty without an `EmitRank` source.
+    clock_column: Vec<Flat<F>>,
+}
+
+impl<F: TraceCompatibleField> EndpointKey<F> {
+    fn new(
+        bus_id: &str,
+        spec: &PermutationCheckSpec,
+        clock: Option<&RankClock>,
+        num_rows: usize,
+    ) -> errors::Result<Self> {
+        let one = Flat::from_raw(F::ONE);
+        let gamma = fixed_gamma::<F>();
+        let beta = fixed_beta::<F>();
+
+        let constant = match spec.kind {
+            BusKind::Permutation => {
+                let top = spec.slots().fold(one, |power, _| power * beta);
+
+                gamma + bus_tag::<F>(bus_id).to_hardware() * top
+            }
+            BusKind::Lookup => gamma,
+        };
+
+        let has_rank = spec
+            .sources
+            .iter()
+            .any(|(source, _)| matches!(source, Source::EmitRank(_)));
+
+        let clock_column = match (has_rank, clock) {
+            (false, _) => Vec::new(),
+            (true, Some(clock)) => {
+                let mut column = vec![Flat::from_raw(F::ZERO); num_rows];
+                clock.accumulate(&mut column, one)?;
+
+                column
+            }
+            (true, None) => {
+                return Err(errors::Error::Protocol {
+                    protocol: "preflight",
+                    message: "ordered bus spec has no rank clock",
+                });
+            }
+        };
+
+        Ok(Self {
+            constant,
+            beta,
+            clock_column,
+        })
+    }
+}
+
+/// The totals of one endpoint over a chunk of rows.
 #[derive(Clone, Copy)]
 struct ChunkStats<F> {
     product: Flat<F>,
@@ -682,6 +910,7 @@ impl<F: TraceCompatibleField> ChunkStats<F> {
     }
 }
 
+/// Buffers that one chunk of rows leaves for the next.
 struct ChunkScratch<F> {
     keys: Vec<Flat<F>>,
     selectors: Vec<(usize, Flat<F>)>,
@@ -698,16 +927,18 @@ impl<F> ChunkScratch<F> {
     }
 }
 
-/// Fixed γ, β for char-2 bus closure check;
-/// SZ collisions are 2^-128 rare.
+/// Gives the constant used for the challenge γ, which a proof draws at random.
 fn fixed_gamma<F: TraceCompatibleField>() -> Flat<F> {
     F::from(0x9e3779b97f4a7c15u128).to_hardware()
 }
 
+/// Gives the constant used for the challenge β.
 fn fixed_beta<F: TraceCompatibleField>() -> Flat<F> {
     F::from(0x517cc1b727220a95u128).to_hardware()
 }
 
+/// Weighs the value of `source` on one row by powers of β, starting
+/// from `current_beta`, and gives the sum with the next power to use.
 fn resolve_source<F: TraceCompatibleField, T: Trace>(
     source: &Source,
     columns: &BusColumns<'_, F, T>,
@@ -761,19 +992,14 @@ fn resolve_source<F: TraceCompatibleField, T: Trace>(
     Ok(resolved)
 }
 
-/// Compute `Π(γ + key)`, `claimed_sum = XOR
-/// 1/(γ + key)` over active rows, and per-row
-/// `h[i] = s_eff[i] / (γ + key[i])` for
-/// `BusKind::Lookup` specs (empty otherwise).
-/// `s_eff = s_send + s_recv` in char-2 when paired.
+/// Adds up one endpoint over its whole table. On a `Lookup` bus it keeps
+/// the `h` of each row as well, to compare the endpoints row by row.
 fn compute_endpoint_product<F, A, T>(
     bus_id: &str,
     spec: &PermutationCheckSpec,
     clock: Option<&RankClock>,
     air: &A,
     trace: &T,
-    gamma: Flat<F>,
-    beta: Flat<F>,
 ) -> errors::Result<EndpointStats<F>>
 where
     F: TraceCompatibleField,
@@ -786,36 +1012,7 @@ where
     let zero = Flat::from_raw(F::ZERO);
     let one = Flat::from_raw(F::ONE);
 
-    let constant = match spec.kind {
-        BusKind::Permutation => {
-            let top = spec.slots().fold(one, |power, _| power * beta);
-
-            gamma + bus_tag::<F>(bus_id).to_hardware() * top
-        }
-        BusKind::Lookup => gamma,
-    };
-
-    let has_rank = spec
-        .sources
-        .iter()
-        .any(|(source, _)| matches!(source, Source::EmitRank(_)));
-
-    let clock_column = match (has_rank, clock) {
-        (false, _) => Vec::new(),
-        (true, Some(clock)) => {
-            let mut column = vec![zero; num_rows];
-            clock.accumulate(&mut column, one)?;
-
-            column
-        }
-        (true, None) => {
-            return Err(errors::Error::Protocol {
-                protocol: "preflight",
-                message: "ordered bus spec has no rank clock",
-            });
-        }
-    };
-
+    let key = EndpointKey::new(bus_id, spec, clock, num_rows)?;
     let columns = BusColumns::new(air, trace)?;
 
     let clock_collision = match separating_clock_mask(spec, num_rows.trailing_zeros() as usize) {
@@ -850,16 +1047,7 @@ where
                 None
             };
 
-            let chunk_stats = endpoint_chunk(
-                spec,
-                &columns,
-                &clock_column,
-                rows,
-                constant,
-                beta,
-                &mut scratch,
-                h_out,
-            )?;
+            let chunk_stats = endpoint_chunk(spec, &columns, &key, rows, &mut scratch, h_out)?;
 
             stats = stats.merge(chunk_stats);
         }
@@ -875,16 +1063,7 @@ where
             .map_init(ChunkScratch::new, |scratch, (chunk, h_out)| {
                 let rows = chunk_rows(chunk, num_rows);
 
-                endpoint_chunk(
-                    spec,
-                    &columns,
-                    &clock_column,
-                    rows,
-                    constant,
-                    beta,
-                    scratch,
-                    Some(h_out),
-                )
+                endpoint_chunk(spec, &columns, &key, rows, scratch, Some(h_out))
             })
             .try_reduce(|| identity, |a, b| Ok(a.merge(b)))?
     } else {
@@ -893,16 +1072,7 @@ where
             .map_init(ChunkScratch::new, |scratch, chunk| {
                 let rows = chunk_rows(chunk, num_rows);
 
-                endpoint_chunk(
-                    spec,
-                    &columns,
-                    &clock_column,
-                    rows,
-                    constant,
-                    beta,
-                    scratch,
-                    None,
-                )
+                endpoint_chunk(spec, &columns, &key, rows, scratch, None)
             })
             .try_reduce(|| identity, |a, b| Ok(a.merge(b)))?
     };
@@ -917,6 +1087,8 @@ where
     })
 }
 
+/// Checks every bus across the main table and the chiplets under fixed
+/// challenges, where a proof draws its own, and adds each failure to `report`.
 pub fn check_bus_multisets<F, A, T>(
     main: &A,
     chiplet_defs: &[ChipletDef<F>],
@@ -928,9 +1100,6 @@ where
     A: Air<F> + Sync,
     T: Trace,
 {
-    let gamma = fixed_gamma::<F>();
-    let beta = fixed_beta::<F>();
-
     if chiplet_defs.len() != witness.chiplet_traces.len() {
         return Err(errors::Error::Protocol {
             protocol: "preflight",
@@ -941,24 +1110,7 @@ where
     let main_perm_checks = main.permutation_checks();
     let main_fixed = main.fixed_columns();
 
-    let mut rank_tables = Vec::with_capacity(1 + chiplet_defs.len());
-
-    rank_tables.push(RankTable {
-        specs: &main_perm_checks,
-        fixed: &main_fixed,
-        height: TableHeight::Main(witness.trace.num_vars()),
-    });
-
-    for (def, trace) in chiplet_defs.iter().zip(&witness.chiplet_traces) {
-        rank_tables.push(RankTable {
-            specs: &def.permutation_checks,
-            fixed: def.pins(),
-            height: TableHeight::Chiplet(Some(trace.num_vars())),
-        });
-    }
-
-    let clocks = rank_clocks(&rank_tables)?;
-    let clocks = &clocks;
+    let clocks = &witness_clocks(&main_perm_checks, &main_fixed, chiplet_defs, witness)?;
 
     #[cfg(not(feature = "parallel"))]
     let main_endpoints: Vec<(String, BusEndpointAccum<F>)> = main_perm_checks
@@ -966,8 +1118,7 @@ where
         .enumerate()
         .map(|(i, (bus_id, spec))| {
             let clock = clocks[0][i].as_ref();
-            let stats =
-                compute_endpoint_product(bus_id, spec, clock, main, &witness.trace, gamma, beta)?;
+            let stats = compute_endpoint_product(bus_id, spec, clock, main, &witness.trace)?;
 
             Ok((
                 bus_id.clone(),
@@ -991,8 +1142,7 @@ where
         .enumerate()
         .map(|(i, (bus_id, spec))| {
             let clock = clocks[0][i].as_ref();
-            let stats =
-                compute_endpoint_product(bus_id, spec, clock, main, &witness.trace, gamma, beta)?;
+            let stats = compute_endpoint_product(bus_id, spec, clock, main, &witness.trace)?;
 
             Ok((
                 bus_id.clone(),
@@ -1021,8 +1171,7 @@ where
                 .enumerate()
                 .map(move |(i, (bus_id, spec))| {
                     let clock = clocks[1 + c_idx][i].as_ref();
-                    let stats =
-                        compute_endpoint_product(bus_id, spec, clock, def, trace, gamma, beta)?;
+                    let stats = compute_endpoint_product(bus_id, spec, clock, def, trace)?;
 
                     Ok((
                         bus_id.clone(),
@@ -1052,8 +1201,7 @@ where
                 .enumerate()
                 .map(move |(i, (bus_id, spec))| {
                     let clock = clocks[1 + c_idx][i].as_ref();
-                    let stats =
-                        compute_endpoint_product(bus_id, spec, clock, def, trace, gamma, beta)?;
+                    let stats = compute_endpoint_product(bus_id, spec, clock, def, trace)?;
 
                     Ok((
                         bus_id.clone(),
@@ -1084,18 +1232,15 @@ where
     let zero = Flat::from_raw(F::ZERO);
 
     for (bus_id, endpoints) in &bus_map {
-        // Runtime LogUp closure:
-        // `Σ_e claimed_sum_e = 0` (char-2).
-        // Topology-agnostic for any N ≥ 2.
+        // A proof verifies only when every bus
+        // sums to zero over its endpoints.
         let bus_imbalance = endpoints.iter().fold(zero, |acc, e| acc + e.claimed_sum) != zero;
 
         let kind_conflict = !endpoints.windows(2).all(|w| w[0].kind == w[1].kind);
 
         let bus_kind = endpoints.first().map(|e| e.kind).unwrap_or_default();
 
-        // Lookup buses additionally require
-        // pointwise `XOR_k h_k[i] = 0` on
-        // the padded hypercube.
+        // A Lookup bus must also balance on each row by itself
         let mismatching_rows = if bus_kind == BusKind::Lookup && !kind_conflict {
             find_lookup_mismatch_rows(endpoints)
         } else {
@@ -1137,6 +1282,7 @@ where
     Ok(())
 }
 
+/// Lists the first rows on which the endpoints of a `Lookup` bus differ.
 fn find_lookup_mismatch_rows<F: TraceCompatibleField>(
     endpoints: &[BusEndpointAccum<F>],
 ) -> Vec<usize> {
@@ -1172,6 +1318,11 @@ fn find_lookup_mismatch_rows<F: TraceCompatibleField>(
 // TOP-LEVEL API
 // =================================================================
 
+/// Checks `witness` against every constraint, boundary cell,
+/// fixed column and bus of `program`, without proving.
+///
+/// # Errors
+/// An invalid `program`, or a witness that does not have its tables.
 pub fn preflight<F, P, T>(
     program: &P,
     instance: &ProgramInstance<F>,
@@ -1352,8 +1503,8 @@ fn write_grouped_constraint_violations<F>(
     Ok(())
 }
 
-/// Row-index bits the spec's clock sources actually
-/// fold, `None` when they already separate every row.
+/// Finds a row-index clock too narrow to tell every row
+/// apart, and gives the row bits it covers as a mask.
 fn separating_clock_mask(spec: &PermutationCheckSpec, num_vars: usize) -> Option<usize> {
     let all = match num_vars >= usize::BITS as usize {
         true => usize::MAX,
@@ -1386,14 +1537,13 @@ fn separating_clock_mask(spec: &PermutationCheckSpec, num_vars: usize) -> Option
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Adds up one endpoint over `rows`, and adds the `h`
+/// of the `k`-th of them to `h_out[k]` if it is given.
 fn endpoint_chunk<F, T>(
     spec: &PermutationCheckSpec,
     columns: &BusColumns<'_, F, T>,
-    clock_column: &[Flat<F>],
-    rows: Range<usize>,
-    constant: Flat<F>,
-    beta: Flat<F>,
+    key: &EndpointKey<F>,
+    rows: impl Iterator<Item = usize>,
     scratch: &mut ChunkScratch<F>,
     mut h_out: Option<&mut [Flat<F>]>,
 ) -> errors::Result<ChunkStats<F>>
@@ -1408,37 +1558,34 @@ where
     scratch.selectors.clear();
 
     let mut product = one;
-    for row_idx in rows.clone() {
+    for (offset, row_idx) in rows.enumerate() {
         let selector_val = columns.selector(spec, row_idx)?;
 
         if selector_val == zero {
             continue;
         }
 
-        let mut key = constant;
+        let mut row_key = key.constant;
         let mut current_beta = one;
 
-        let rank = clock_column.get(row_idx).copied().unwrap_or(zero);
+        let rank = key.clock_column.get(row_idx).copied().unwrap_or(zero);
 
         for (source, _label) in &spec.sources {
             let (contrib, next_beta) =
-                resolve_source(source, columns, row_idx, rank, beta, current_beta)?;
+                resolve_source(source, columns, row_idx, rank, key.beta, current_beta)?;
 
-            key += contrib;
+            row_key += contrib;
             current_beta = next_beta;
         }
 
-        product *= key;
+        product *= row_key;
 
-        scratch.keys.push(key);
-        scratch.selectors.push((row_idx - rows.start, selector_val));
+        scratch.keys.push(row_key);
+        scratch.selectors.push((offset, selector_val));
     }
 
-    // invert(0) = 0 by hekate-math convention.
-    // Preflight γ is fixed (not random), and a
-    // user trace engineered to land on `key = 0`
-    // will deterministically produce h = 0 here;
-    // caller responsibility to avoid that input.
+    // A zero key inverts to zero, and only
+    // a trace fitted to the fixed γ has one.
     invert_batch(&mut scratch.keys, &mut scratch.prefix);
 
     let mut claimed_sum = zero;
@@ -1448,7 +1595,7 @@ where
         claimed_sum += h_row;
 
         if let Some(out) = h_out.as_deref_mut() {
-            out[offset] = h_row;
+            out[offset] += h_row;
         }
     }
 
@@ -1459,6 +1606,8 @@ where
     })
 }
 
+/// Finds two emitting rows that share a clock value,
+/// which is the row index cut down to the bits of `mask`.
 fn first_clock_collision<F, T>(
     spec: &PermutationCheckSpec,
     columns: &BusColumns<'_, F, T>,
@@ -1491,6 +1640,7 @@ fn chunk_rows(chunk: usize, num_rows: usize) -> Range<usize> {
     start..(start + BUS_CHUNK_ROWS).min(num_rows)
 }
 
+/// Inverts `values` in place with one field inversion, and leaves zeros.
 fn invert_batch<F: TraceCompatibleField>(values: &mut [Flat<F>], prefix: &mut Vec<Flat<F>>) {
     let zero = Flat::from_raw(F::ZERO);
 
@@ -1516,6 +1666,32 @@ fn invert_batch<F: TraceCompatibleField>(values: &mut [Flat<F>], prefix: &mut Ve
         *value = inv * before;
         inv *= original;
     }
+}
+
+/// Derives the rank clocks of every table, the main table's first.
+fn witness_clocks<F: TraceCompatibleField, T: Trace>(
+    main_specs: &[(String, PermutationCheckSpec)],
+    main_fixed: &[FixedColumn<F>],
+    chiplet_defs: &[ChipletDef<F>],
+    witness: &ProgramWitness<F, T>,
+) -> errors::Result<Vec<Vec<Option<RankClock>>>> {
+    let mut tables = Vec::with_capacity(1 + chiplet_defs.len());
+
+    tables.push(RankTable {
+        specs: main_specs,
+        fixed: main_fixed,
+        height: TableHeight::Main(witness.trace.num_vars()),
+    });
+
+    for (def, trace) in chiplet_defs.iter().zip(&witness.chiplet_traces) {
+        tables.push(RankTable {
+            specs: &def.permutation_checks,
+            fixed: def.pins(),
+            height: TableHeight::Chiplet(Some(trace.num_vars())),
+        });
+    }
+
+    rank_clocks(&tables)
 }
 
 #[cfg(test)]
